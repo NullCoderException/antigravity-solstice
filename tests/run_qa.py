@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""
+ANTIGRAVITY: SOLSTICE — Automated Physics, Solver & Visual QA Runner
+Serves the app locally and uses headless Google Chrome to:
+  1. Run the deterministic physics invariant & 12-level campaign solver (tests/solver.html)
+  2. Render real WebGL2 screenshots of key game states for visual inspection
+"""
+
+import http.server
+import json
+import os
+import re
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+OUT_DIR = Path("/tmp/solstice_qa")
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def start_server():
+    httpd = socketserver.TCPServer(("127.0.0.1", 0), QuietHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    return httpd, port
+
+
+def run_solver(port):
+    url = f"http://127.0.0.1:{port}/tests/solver.html"
+    cmd = [
+        CHROME,
+        "--headless=new",
+        "--disable-gpu-sandbox",
+        "--no-first-run",
+        "--virtual-time-budget=25000",
+        "--dump-dom",
+        url,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if res.returncode != 0:
+        print("Chrome solver failed:", res.stderr[:1200], file=sys.stderr)
+        sys.exit(1)
+
+    m = re.search(r'<pre id="output">(.*?)</pre>', res.stdout, re.S)
+    if not m:
+        print("Could not find solver output in DOM!", file=sys.stderr)
+        print(res.stdout[:1000], file=sys.stderr)
+        sys.exit(1)
+
+    raw = m.group(1).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+    data = json.loads(raw)
+    print(json.dumps(data, indent=2))
+    return data
+
+
+def capture_screenshots(port):
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    shots = [
+        ("01_title.png", f"http://127.0.0.1:{port}/index.html"),
+        ("02_sol01.png", f"http://127.0.0.1:{port}/index.html?qa=level:0"),
+        ("03_sol02_antigrav.png", f"http://127.0.0.1:{port}/index.html?qa=level:1"),
+        ("04_sol04_blackhole.png", f"http://127.0.0.1:{port}/index.html?qa=level:3"),
+        ("05_sol12_crown.png", f"http://127.0.0.1:{port}/index.html?qa=level:11"),
+        ("06_sandbox_binary_bh.png", f"http://127.0.0.1:{port}/index.html?qa=preset:2"),
+    ]
+    for name, url in shots:
+        out_path = OUT_DIR / name
+        cmd = [
+            CHROME,
+            "--headless=new",
+            "--use-gl=angle",
+            "--use-angle=metal",
+            "--enable-webgl",
+            "--ignore-gpu-blocklist",
+            "--window-size=1440,900",
+            "--virtual-time-budget=3500",
+            f"--screenshot={out_path}",
+            url,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        ok = out_path.exists() and out_path.stat().st_size > 10000
+        print(f"Screenshot {name}: {'OK' if ok else 'FAIL'} ({out_path.stat().st_size if out_path.exists() else 0} bytes)")
+        if not ok:
+            print("  stderr:", res.stderr[:400])
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "solver"
+    httpd, port = start_server()
+    try:
+        if mode in ("solver", "all"):
+            data = run_solver(port)
+            unsolved = [l["code"] for l in data["levels"] if not l["solvable"]]
+            trivial = [l["code"] for l in data["levels"] if l["defaultWins"]]
+            print(f"\nSUMMARY: solvable={12 - len(unsolved)}/12, unsolved={unsolved}, trivialDefault={trivial}")
+            print(f"INVARIANTS: {data['invariants']}")
+        if mode in ("shots", "all"):
+            capture_screenshots(port)
+    finally:
+        httpd.shutdown()
+
+
+if __name__ == "__main__":
+    main()

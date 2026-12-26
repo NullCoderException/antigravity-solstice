@@ -1,0 +1,532 @@
+/**
+ * ANTIGRAVITY: SOLSTICE — Tactile Input & Spacetime Sculpting Controller
+ *
+ * Handles:
+ *  - Drag-to-aim launch handles (smooth angle + velocity sculpting)
+ *  - Drag-to-move Gravity Wells, Antigravity Repulsors & Sandbox entities
+ *  - Scroll-to-tune mass directly over movable nodes, or zoom camera over empty space
+ *  - Click-to-place inventory / sandbox tools (including paired Wormholes & auto-orbiting Planets)
+ *  - Smooth camera pan/zoom & complete keyboard shortcuts
+ */
+
+import { BODY_TYPES, PHYSICS } from '../sim/constants.js';
+import { computeCircularOrbitVelocity } from '../sim/physics.js';
+
+export class InputController {
+  constructor(canvas, app) {
+    this.canvas = canvas;
+    this.app = app;
+
+    this.dragMode = null; // 'aim' | 'body' | 'emitter' | 'wormhole' | 'splitter' | 'gate' | 'beacon' | 'pan'
+    this.dragTarget = null;
+    this.dragOffsetX = 0;
+    this.dragOffsetY = 0;
+    this.panStartScreen = { x: 0, y: 0 };
+    this.panStartCam = { x: 0, y: 0 };
+    this.spacePressed = false;
+    this.pointerWorld = { x: 0, y: 0 };
+    this.pointerScreen = { x: 0, y: 0 };
+    this.pendingWormholeFirst = null; // stores first portal when placing a pair
+
+    this._bindEvents();
+  }
+
+  screenToWorld(sx, sy) {
+    const cam = this.app.camera;
+    const rect = this.canvas.getBoundingClientRect();
+    const cx = sx - rect.left - rect.width * 0.5;
+    const cy = sy - rect.top - rect.height * 0.5;
+    return {
+      x: cam.x + cx / cam.zoom,
+      y: cam.y + cy / cam.zoom,
+    };
+  }
+
+  worldToScreen(wx, wy) {
+    const cam = this.app.camera;
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: rect.width * 0.5 + (wx - cam.x) * cam.zoom,
+      y: rect.height * 0.5 + (wy - cam.y) * cam.zoom,
+    };
+  }
+
+  _bindEvents() {
+    this.canvas.addEventListener('pointerdown', (e) => this._onPointerDown(e));
+    window.addEventListener('pointermove', (e) => this._onPointerMove(e));
+    window.addEventListener('pointerup', (e) => this._onPointerUp(e));
+    this.canvas.addEventListener('wheel', (e) => this._onWheel(e), { passive: false });
+    this.canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      this._onRightClick(e);
+    });
+    window.addEventListener('keydown', (e) => this._onKeyDown(e));
+    window.addEventListener('keyup', (e) => this._onKeyUp(e));
+  }
+
+  _hitTest(wx, wy, sx, sy) {
+    const world = this.app.world;
+    const isSandbox = world.mode === 'sandbox';
+
+    // 1. Check Emitter Aim Handles first (high priority for surgical aiming!)
+    for (const em of world.emitters) {
+      const s = this.worldToScreen(em.x, em.y);
+      const speedNorm = (em.speed - PHYSICS.MIN_LAUNCH_SPEED) / (PHYSICS.MAX_LAUNCH_SPEED - PHYSICS.MIN_LAUNCH_SPEED);
+      const handleLen = (48 + speedNorm * 72) * Math.min(1.2, Math.max(0.7, this.app.camera.zoom));
+      const hx = s.x + Math.cos(em.angle) * handleLen;
+      const hy = s.y + Math.sin(em.angle) * handleLen;
+      const rect = this.canvas.getBoundingClientRect();
+      const lx = sx - rect.left;
+      const ly = sy - rect.top;
+
+      if (Math.hypot(lx - hx, ly - hy) <= 22) {
+        return { kind: 'aim', target: em };
+      }
+      // Clicking emitter core in campaign aims; in sandbox drags emitter (shift-drag aims)
+      if (Math.hypot(lx - s.x, ly - s.y) <= 24) {
+        return { kind: (isSandbox && em.movable) ? 'emitter' : 'aim', target: em };
+      }
+    }
+
+    // 2. Movable Bodies (in reverse draw order)
+    for (let i = world.bodies.length - 1; i >= 0; i--) {
+      const b = world.bodies[i];
+      const hitR = Math.max(b.radius + 10, 26);
+      if (Math.hypot(wx - b.x, wy - b.y) <= hitR) {
+        if (b.movable || isSandbox) {
+          return { kind: 'body', target: b };
+        }
+        return { kind: 'body_readonly', target: b };
+      }
+    }
+
+    // 3. Wormholes, Splitters, Gates, Beacons (movable in Sandbox)
+    if (isSandbox) {
+      for (const wh of world.wormholes) {
+        if (Math.hypot(wx - wh.x, wy - wh.y) <= wh.radius + 10) return { kind: 'wormhole', target: wh };
+      }
+      for (const sp of world.splitters) {
+        if (Math.hypot(wx - sp.x, wy - sp.y) <= sp.radius + 10) return { kind: 'splitter', target: sp };
+      }
+      for (const g of world.gates) {
+        if (Math.hypot(wx - g.x, wy - g.y) <= g.halfWidth * 0.75) return { kind: 'gate', target: g };
+      }
+      for (const bc of world.beacons) {
+        if (Math.hypot(wx - bc.x, wy - bc.y) <= bc.radius + 10) return { kind: 'beacon', target: bc };
+      }
+    }
+
+    return null;
+  }
+
+  _onPointerDown(e) {
+    if (this.app.uiState.titleOpen) return;
+    this.app.audio.unlock();
+    this.canvas.setPointerCapture(e.pointerId);
+
+    const w = this.screenToWorld(e.clientX, e.clientY);
+    this.pointerWorld = w;
+    this.pointerScreen = { x: e.clientX, y: e.clientY };
+
+    // Middle-button or Space+Left -> Pan Camera
+    if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
+      this.dragMode = 'pan';
+      this.panStartScreen = { x: e.clientX, y: e.clientY };
+      this.panStartCam = { x: this.app.camera.x, y: this.app.camera.y };
+      this.canvas.style.cursor = 'grabbing';
+      return;
+    }
+
+    if (e.button !== 0) return;
+
+    // Active placement tool?
+    const tool = this.app.uiState.activeTool;
+    if (tool && tool !== 'select') {
+      this._placeWithTool(tool, w.x, w.y);
+      return;
+    }
+
+    const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
+    if (!hit) {
+      this.app.selectEntity(null);
+      // Dragging empty space pans the camera naturally!
+      this.dragMode = 'pan';
+      this.panStartScreen = { x: e.clientX, y: e.clientY };
+      this.panStartCam = { x: this.app.camera.x, y: this.app.camera.y };
+      this.canvas.style.cursor = 'grabbing';
+      return;
+    }
+
+    if (hit.kind === 'aim') {
+      this.dragMode = 'aim';
+      this.dragTarget = hit.target;
+      this.app.uiState.aimingEmitterId = hit.target.id;
+      this.app.selectEntity(hit.target, 'emitter');
+      this._updateAim(w.x, w.y);
+      return;
+    }
+
+    if (hit.kind === 'body_readonly') {
+      this.app.selectEntity(hit.target, 'body');
+      return;
+    }
+
+    this.dragMode = hit.kind;
+    this.dragTarget = hit.target;
+    this.dragOffsetX = hit.target.x - w.x;
+    this.dragOffsetY = hit.target.y - w.y;
+    this.app.selectEntity(hit.target, hit.kind);
+    this.app.audio.playUiTick(540);
+  }
+
+  _onPointerMove(e) {
+    if (this.app.uiState.titleOpen) return;
+    const w = this.screenToWorld(e.clientX, e.clientY);
+    this.pointerWorld = w;
+    this.pointerScreen = { x: e.clientX, y: e.clientY };
+
+    if (this.dragMode === 'pan') {
+      const dx = (e.clientX - this.panStartScreen.x) / this.app.camera.zoom;
+      const dy = (e.clientY - this.panStartScreen.y) / this.app.camera.zoom;
+      this.app.camera.x = this.panStartCam.x - dx;
+      this.app.camera.y = this.panStartCam.y - dy;
+      return;
+    }
+
+    if (this.dragMode === 'aim' && this.dragTarget) {
+      this._updateAim(w.x, w.y);
+      return;
+    }
+
+    if (this.dragMode && this.dragTarget) {
+      this.dragTarget.x = w.x + this.dragOffsetX;
+      this.dragTarget.y = w.y + this.dragOffsetY;
+      if (this.dragMode === 'body') {
+        this.dragTarget.initX = this.dragTarget.x;
+        this.dragTarget.initY = this.dragTarget.y;
+      }
+      this.app.onWorldEdited();
+      return;
+    }
+
+    // Hover feedback & placement preview
+    const tool = this.app.uiState.activeTool;
+    if (tool && tool !== 'select') {
+      this.app.uiState.placementPreview = this._buildPlacementPreview(tool, w.x, w.y);
+      this.canvas.style.cursor = 'crosshair';
+      return;
+    } else {
+      this.app.uiState.placementPreview = null;
+    }
+
+    const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
+    this.app.uiState.hoveredId = hit ? hit.target.id : null;
+    if (hit && hit.kind !== 'body_readonly') {
+      this.canvas.style.cursor = hit.kind === 'aim' ? 'crosshair' : 'grab';
+    } else {
+      this.canvas.style.cursor = this.spacePressed ? 'grab' : 'default';
+    }
+  }
+
+  _onPointerUp() {
+    if (this.dragMode === 'aim') {
+      this.app.uiState.aimingEmitterId = null;
+    }
+    this.dragMode = null;
+    this.dragTarget = null;
+    this.canvas.style.cursor = 'default';
+  }
+
+  _updateAim(wx, wy) {
+    const em = this.dragTarget;
+    const dx = wx - em.x;
+    const dy = wy - em.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 6) {
+      em.angle = Math.atan2(dy, dx);
+      // Map handle length smoothly to launch speed
+      const norm = Math.max(0, Math.min(1, (dist - 36) / 140));
+      em.speed = em.minSpeed + norm * (em.maxSpeed - em.minSpeed);
+      this.app.onWorldEdited();
+    }
+  }
+
+  _onWheel(e) {
+    if (this.app.uiState.titleOpen) return;
+    e.preventDefault();
+    const w = this.screenToWorld(e.clientX, e.clientY);
+    const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
+
+    // Scroll directly over a movable Gravity Well or Antigravity Repulsor to tune mass!
+    if (hit && hit.kind === 'body' && hit.target.mass !== 0 &&
+        (hit.target.movable || this.app.world.mode === 'sandbox')) {
+      const b = hit.target;
+      const delta = e.deltaY > 0 ? -0.2 : 0.2;
+      if (b.mass < 0) {
+        // Antigravity: scroll up makes repulsion stronger (more negative)
+        b.mass = Math.max(b.minMass ?? -5.5, Math.min(b.maxMass ?? -0.4, b.mass - delta));
+      } else {
+        b.mass = Math.max(b.minMass ?? 0.4, Math.min(b.maxMass ?? 6.5, b.mass + delta));
+      }
+      this.app.audio.playUiTick(b.mass < 0 ? 780 : 520);
+      this.app.onWorldEdited();
+      this.app.hud.syncInspector();
+      return;
+    }
+
+    // Otherwise zoom camera smoothly around mouse cursor
+    const cam = this.app.camera;
+    const before = this.screenToWorld(e.clientX, e.clientY);
+    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+    cam.zoom = Math.max(0.32, Math.min(3.2, cam.zoom * factor));
+    const after = this.screenToWorld(e.clientX, e.clientY);
+    cam.x += before.x - after.x;
+    cam.y += before.y - after.y;
+  }
+
+  _onRightClick(e) {
+    if (this.app.uiState.titleOpen) return;
+    if (this.app.uiState.activeTool !== 'select') {
+      this.app.setActiveTool('select');
+      this.pendingWormholeFirst = null;
+      return;
+    }
+    const w = this.screenToWorld(e.clientX, e.clientY);
+    const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
+    if (hit && (hit.target.playerPlaced || this.app.world.mode === 'sandbox')) {
+      this.app.deleteEntity(hit.target, hit.kind);
+    }
+  }
+
+  _buildPlacementPreview(tool, wx, wy) {
+    const world = this.app.world;
+    switch (tool) {
+      case 'repulsor':
+        return { x: wx, y: wy, radius: 24, color: '#38f5c7', label: 'PLACE ANTIGRAVITY REPULSOR' };
+      case 'well':
+        return { x: wx, y: wy, radius: 22, color: '#5ca8ff', label: 'PLACE GRAVITY WELL' };
+      case 'star':
+        return { x: wx, y: wy, radius: 34, color: '#ffcb6b', label: 'SPAWN STAR' };
+      case 'blackhole':
+        return { x: wx, y: wy, radius: 32, color: '#ff7b3b', label: 'SPAWN BLACK HOLE' };
+      case 'planet': {
+        const orb = computeCircularOrbitVelocity(world.bodies, wx, wy, false, world.nBodyScale);
+        return {
+          x: wx, y: wy, radius: 15, color: '#6ec4ff',
+          label: orb.host ? 'SPAWN ORBITING PLANET' : 'SPAWN PLANET',
+          orbitHost: orb.host,
+        };
+      }
+      case 'wormhole':
+        return {
+          x: wx, y: wy, radius: 26, color: '#4cc9ff',
+          label: this.pendingWormholeFirst ? 'PLACE PORTAL B (LINKED)' : 'PLACE PORTAL A',
+        };
+      case 'splitter':
+        return { x: wx, y: wy, radius: 24, color: '#a8e4ff', label: 'PLACE CRYSTAL PRISM' };
+      case 'gate':
+        return { x: wx, y: wy, radius: 36, color: '#73b7ff', label: 'PLACE HARMONIC GATE' };
+      case 'beacon':
+        return { x: wx, y: wy, radius: 26, color: '#ffe394', label: 'PLACE SOLSTICE BEACON' };
+      case 'emitter':
+        return { x: wx, y: wy, radius: 18, color: '#ffe394', label: 'PLACE PROBE EMITTER' };
+      default:
+        return null;
+    }
+  }
+
+  _placeWithTool(tool, wx, wy) {
+    const world = this.app.world;
+    const isCampaign = world.mode === 'campaign';
+    const uid = `u_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
+
+    if (tool === 'repulsor' || tool === 'well') {
+      if (isCampaign) {
+        if ((world.inventory[tool] || 0) <= 0) {
+          this.app.setActiveTool('select');
+          return;
+        }
+        world.inventory[tool] -= 1;
+        world.placedNodes += 1;
+      }
+      const isAnti = tool === 'repulsor';
+      const body = {
+        id: uid,
+        type: isAnti ? BODY_TYPES.REPULSOR : BODY_TYPES.WELL,
+        x: wx, y: wy, vx: 0, vy: 0,
+        initX: wx, initY: wy, initVx: 0, initVy: 0,
+        mass: isAnti ? -2.2 : 2.2,
+        minMass: isAnti ? -4.8 : 0.4,
+        maxMass: isAnti ? -0.4 : 4.8,
+        radius: isAnti ? 24 : 22,
+        softening: PHYSICS.NODE_SOFTENING,
+        dynamic: false,
+        movable: true,
+        playerPlaced: true,
+        passThrough: true,
+        spectral: isAnti ? 'mint' : 'sapphire',
+        spin: 0.6,
+        trail: [],
+        maxTrail: 0,
+        label: '',
+        noteOffset: world.bodies.length,
+      };
+      world.bodies.push(body);
+      this.app.selectEntity(body, 'body');
+      this.app.audio.playUiTick(isAnti ? 840 : 520);
+      this.app.overlay.addRing(wx, wy, 70, isAnti ? '#38f5c7' : '#5ca8ff', 0.45, 2.0);
+      if (isCampaign && world.inventory[tool] <= 0) {
+        this.app.setActiveTool('select');
+      }
+      this.app.onWorldEdited();
+      return;
+    }
+
+    // Sandbox-only spawning tools
+    if (tool === 'star' || tool === 'blackhole') {
+      const isBH = tool === 'blackhole';
+      const body = {
+        id: uid,
+        type: isBH ? BODY_TYPES.BLACK_HOLE : BODY_TYPES.STAR,
+        x: wx, y: wy, vx: 0, vy: 0,
+        initX: wx, initY: wy, initVx: 0, initVy: 0,
+        mass: isBH ? 4.6 : 2.8,
+        minMass: 0.5,
+        maxMass: 9.0,
+        radius: isBH ? 34 : 36,
+        softening: PHYSICS.DEFAULT_SOFTENING,
+        dynamic: false,
+        movable: true,
+        playerPlaced: true,
+        passThrough: false,
+        spectral: isBH ? 'amber' : (Math.random() > 0.45 ? 'gold' : 'blue'),
+        spin: isBH ? 1.4 : 0.4,
+        trail: [],
+        maxTrail: 0,
+        label: '',
+        noteOffset: world.bodies.length,
+      };
+      world.bodies.push(body);
+      this.app.selectEntity(body, 'body');
+    } else if (tool === 'planet') {
+      const orb = computeCircularOrbitVelocity(world.bodies, wx, wy, false, world.nBodyScale);
+      const body = {
+        id: uid,
+        type: BODY_TYPES.PLANET,
+        x: wx, y: wy,
+        vx: orb.vx, vy: orb.vy,
+        initX: wx, initY: wy,
+        initVx: orb.vx, initVy: orb.vy,
+        mass: 0.08,
+        minMass: 0.01,
+        maxMass: 2.0,
+        radius: 15,
+        softening: 14,
+        dynamic: Boolean(orb.host),
+        movable: true,
+        playerPlaced: true,
+        passThrough: false,
+        spectral: ['blue', 'gold', 'mint', 'amber'][world.bodies.length % 4],
+        spin: 0.5,
+        trail: [],
+        maxTrail: 220,
+        label: '',
+        noteOffset: world.bodies.length,
+      };
+      world.bodies.push(body);
+      this.app.selectEntity(body, 'body');
+    } else if (tool === 'wormhole') {
+      if (!this.pendingWormholeFirst) {
+        const cIdx = Math.floor(world.wormholes.length / 2) % 4;
+        const whA = { id: `${uid}_a`, pairId: `${uid}_b`, x: wx, y: wy, radius: 26, exitAngleOffset: 0, colorIndex: cIdx, movable: true, flashTime: 0.5 };
+        world.wormholes.push(whA);
+        this.pendingWormholeFirst = whA;
+      } else {
+        const whA = this.pendingWormholeFirst;
+        const whB = { id: whA.pairId, pairId: whA.id, x: wx, y: wy, radius: 26, exitAngleOffset: 0, colorIndex: whA.colorIndex, movable: true, flashTime: 0.5 };
+        world.wormholes.push(whB);
+        this.pendingWormholeFirst = null;
+        this.app.selectEntity(whB, 'wormhole');
+      }
+    } else if (tool === 'splitter') {
+      const sp = { id: uid, x: wx, y: wy, radius: 24, splitCount: 2, spreadAngle: 0.52, rotation: 0, movable: true, flashTime: 0.5 };
+      world.splitters.push(sp);
+      this.app.selectEntity(sp, 'splitter');
+    } else if (tool === 'gate') {
+      const g = { id: uid, x: wx, y: wy, angle: 0, halfWidth: 46, required: false, noteIndex: world.gates.length % 8, triggered: false, triggerTime: 0, movable: true };
+      world.gates.push(g);
+      this.app.selectEntity(g, 'gate');
+    } else if (tool === 'beacon') {
+      const bc = { id: uid, x: wx, y: wy, radius: 26, ignited: false, igniteTime: 0, pulsePhase: world.beacons.length, color: '#ffe394' };
+      world.beacons.push(bc);
+      this.app.selectEntity(bc, 'beacon');
+    } else if (tool === 'emitter') {
+      const em = { id: uid, x: wx, y: wy, angle: 0, speed: 260, minSpeed: PHYSICS.MIN_LAUNCH_SPEED, maxSpeed: PHYSICS.MAX_LAUNCH_SPEED, movable: true, streamInterval: 1.5, streamTimer: 1.2, color: '#ffe9a8' };
+      world.emitters.push(em);
+      this.app.selectEntity(em, 'emitter');
+    }
+
+    this.app.audio.playUiTick(700);
+    this.app.overlay.addRing(wx, wy, 65, '#ffe394', 0.42, 1.8);
+    this.app.onWorldEdited();
+  }
+
+  _onKeyDown(e) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) {
+      return;
+    }
+
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (!this.app.uiState.titleOpen) {
+        if (this.app.world.status === 'won') {
+          this.app.nextLevel();
+        } else {
+          this.app.triggerLaunch();
+        }
+      }
+      return;
+    }
+
+    const key = e.key.toLowerCase();
+    if (key === 'r') {
+      this.app.resetCurrentFlight();
+    } else if (key === 'p') {
+      this.app.togglePause();
+    } else if (key === 'g') {
+      this.app.toggleGrid();
+    } else if (key === 'f') {
+      this.app.fitCamera();
+    } else if (key === 'm') {
+      this.app.toggleMute();
+    } else if (key === '[') {
+      this.app.stepTimeScale(-1);
+    } else if (key === ']') {
+      this.app.stepTimeScale(1);
+    } else if (key === 'escape') {
+      this.pendingWormholeFirst = null;
+      this.app.setActiveTool('select');
+      this.app.hud.closeModals();
+    } else if ((key === 'delete' || key === 'backspace') && this.app.uiState.selectedEntity) {
+      this.app.deleteEntity(this.app.uiState.selectedEntity, this.app.uiState.selectedKind);
+    } else if (key === 'arrowleft' || key === 'arrowright') {
+      const em = this.app.world.emitters[0];
+      if (!em) return;
+      const step = e.shiftKey ? 0.004 : 0.022;
+      em.angle += (key === 'arrowleft' ? -step : step);
+      this.app.onWorldEdited();
+    } else if (key === 'arrowup' || key === 'arrowdown') {
+      const em = this.app.world.emitters[0];
+      if (!em) return;
+      const step = e.shiftKey ? 2 : 10;
+      em.speed = Math.max(em.minSpeed, Math.min(em.maxSpeed, em.speed + (key === 'arrowup' ? step : -step)));
+      this.app.onWorldEdited();
+    } else if (key === '?') {
+      this.app.hud.toggleHelpModal();
+    }
+  }
+
+  _onKeyUp(e) {
+    if (e.code === 'Space') this.spacePressed = false;
+  }
+}

@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ANTIGRAVITY // SOLSTICE — Relativistic Orbital &amp; Harmonic Orrery</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Full-bleed WebGL2 + Retina Telemetry Overlay Stack -->
+  <div id="viewport">
+    <canvas id="gl-canvas"></canvas>
+    <canvas id="overlay-canvas"></canvas>
+  </div>
+
+  <!-- Immersive Opening Title Overlay (Live Solstice Star runs behind it!) -->
+  <section id="title-overlay" class="title-overlay">
+    <div class="title-card">
+      <div class="title-emblem" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="54" height="54">
+          <circle cx="32" cy="32" r="24" fill="none" stroke="rgba(255,227,148,0.45)" stroke-width="1.2" stroke-dasharray="3 4"/>
+          <circle cx="32" cy="32" r="13" fill="none" stroke="#38f5c7" stroke-width="1.4"/>
+          <path d="M32 4 L35 29 L60 32 L35 35 L32 60 L29 35 L4 32 L29 29 Z" fill="#ffe394"/>
+        </svg>
+      </div>
+      <div class="title-eyebrow">CHRISTMAS 2026 · AN ANTIGRAVITY ORIGINAL</div>
+      <h1 class="title-heading">ANTIGRAVITY <span class="title-slash">//</span> SOLSTICE</h1>
+      <p class="title-subtitle">
+        Sculpt positive gravity and negative-mass antigravity to bend starlight around black holes,
+        wormholes, and orbiting binaries — powering a live harmonic celestial orrery.
+      </p>
+      <div class="title-actions">
+        <button id="btn-start-campaign" class="btn-primary">Enter Solstice Campaign</button>
+        <button id="btn-start-sandbox" class="btn-secondary">Architect Sandbox</button>
+      </div>
+      <div class="title-meta">
+        <span>WebGL2 Relativistic Lensing &amp; HDR Bloom</span>
+        <span>·</span>
+        <span>4th-Order Yoshida Symplectic Physics</span>
+        <span>·</span>
+        <span>Procedural Web Audio Synth</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Floating Top Telemetry Strip -->
+  <header id="hud-top" class="hud-top hidden">
+    <div class="hud-group">
+      <button id="btn-map" class="brand-pill" title="Open Constellation Star Chart">
+        <span class="brand-star">✦</span>
+        <span class="brand-text">SOLSTICE</span>
+      </button>
+      <div class="mode-switch" role="tablist">
+        <button id="tab-campaign" class="mode-tab active" data-mode="campaign">Campaign</button>
+        <button id="tab-sandbox" class="mode-tab" data-mode="sandbox">Architect</button>
+      </div>
+      <div class="sector-readout">
+        <span id="hud-sector-code" class="sector-code">SOL-01</span>
+        <span id="hud-sector-title" class="sector-title">First Light</span>
+      </div>
+    </div>
+
+    <div class="hud-group hud-telemetry" id="hud-campaign-stats">
+      <div class="stat-pill" title="Solstice Beacons Ignited">
+        <span class="stat-label">BEACONS</span>
+        <span id="stat-beacons" class="stat-value">0 / 1</span>
+      </div>
+      <div class="stat-pill" title="Stardust Motes Collected">
+        <span class="stat-label">MOTES</span>
+        <span id="stat-motes" class="stat-value">0 / 3</span>
+      </div>
+      <div class="stat-pill hidden" id="stat-gates-wrap" title="Required Harmonic Gates">
+        <span class="stat-label">GATES</span>
+        <span id="stat-gates" class="stat-value">0 / 0</span>
+      </div>
+    </div>
+
+    <div class="hud-group hud-actions">
+      <select id="select-scale" class="hud-select" title="Harmonic Scale">
+        <option value="solstice">♪ Solstice Lydian</option>
+        <option value="winter">♪ Winter Pentatonic</option>
+        <option value="kepler">♪ Kepler Minor</option>
+        <option value="dorian">♪ Cosmic Dorian</option>
+      </select>
+      <button id="btn-grid" class="icon-btn active" title="Toggle Spacetime Fabric Grid (G)">Grid</button>
+      <button id="btn-fit" class="icon-btn" title="Frame Star System (F)">Fit</button>
+      <button id="btn-mute" class="icon-btn" title="Toggle Audio (M)">Audio</button>
+      <button id="btn-snapshot" class="icon-btn" title="Capture Constellation Postcard PNG">Photo</button>
+      <button id="btn-help" class="icon-btn" title="Controls &amp; Physics Guide (?)">?</button>
+    </div>
+  </header>
+
+  <!-- Subtle Sector Hint Banner -->
+  <div id="hint-banner" class="hint-banner hidden">
+    <span id="hint-text"></span>
+  </div>
+
+  <!-- Contextual Right Node Inspector -->
+  <aside id="inspector" class="inspector hidden">
+    <div class="inspector-header">
+      <span id="insp-title" class="insp-title">ANTIGRAVITY NODE</span>
+      <button id="insp-close" class="insp-close" title="Deselect">×</button>
+    </div>
+    <div class="inspector-body" id="insp-body"></div>
+  </aside>
+
+  <!-- Floating Bottom Control Dock -->
+  <footer id="hud-bottom" class="hud-bottom hidden">
+    <!-- Campaign Dock -->
+    <div id="dock-campaign" class="dock-row">
+      <div class="dock-section" id="campaign-inventory">
+        <button class="tool-chip active" data-tool="select" title="Select, Aim &amp; Drag">
+          <span class="chip-dot dot-gold"></span> Aim / Move
+        </button>
+        <button class="tool-chip" data-tool="well" id="chip-well" title="Place Positive Gravity Well">
+          <span class="chip-dot dot-sapphire"></span> Gravity Well <span class="chip-count" id="count-well">0</span>
+        </button>
+        <button class="tool-chip" data-tool="repulsor" id="chip-repulsor" title="Place Negative-Mass Antigravity Repulsor">
+          <span class="chip-dot dot-mint"></span> Antigravity <span class="chip-count" id="count-repulsor">0</span>
+        </button>
+      </div>
+
+      <div class="dock-section dock-primary">
+        <button id="btn-prev-level" class="icon-btn" title="Previous Sector">‹</button>
+        <button id="btn-launch" class="btn-launch">LAUNCH <kbd>SPACE</kbd></button>
+        <button id="btn-reset" class="icon-btn" title="Reset Flight (R)">Reset</button>
+        <button id="btn-next-level" class="icon-btn" title="Next Sector">›</button>
+      </div>
+
+      <div class="dock-section">
+        <div class="timescale-group" title="Time Dilation ([ / ])">
+          <button class="ts-btn" data-scale="0.25">0.25×</button>
+          <button class="ts-btn active" data-scale="1">1×</button>
+          <button class="ts-btn" data-scale="2">2×</button>
+        </div>
+        <button id="btn-pause" class="icon-btn" title="Pause / Plan (P)">Pause</button>
+      </div>
+    </div>
+
+    <!-- Architect Sandbox Dock -->
+    <div id="dock-sandbox" class="dock-row hidden">
+      <div class="dock-section">
+        <select id="select-preset" class="hud-select preset-select" title="Load Cosmic Preset"></select>
+      </div>
+
+      <div class="dock-section sandbox-palette">
+        <button class="tool-chip active" data-tool="select">Move</button>
+        <button class="tool-chip" data-tool="star"><span class="chip-dot dot-gold"></span>Star</button>
+        <button class="tool-chip" data-tool="blackhole"><span class="chip-dot dot-amber"></span>Black Hole</button>
+        <button class="tool-chip" data-tool="repulsor"><span class="chip-dot dot-mint"></span>Antigrav</button>
+        <button class="tool-chip" data-tool="well"><span class="chip-dot dot-sapphire"></span>Well</button>
+        <button class="tool-chip" data-tool="planet"><span class="chip-dot dot-blue"></span>Planet</button>
+        <button class="tool-chip" data-tool="wormhole"><span class="chip-dot dot-cyan"></span>Wormhole</button>
+        <button class="tool-chip" data-tool="splitter"><span class="chip-dot dot-prism"></span>Prism</button>
+        <button class="tool-chip" data-tool="gate"><span class="chip-dot dot-gate"></span>Gate</button>
+        <button class="tool-chip" data-tool="beacon"><span class="chip-dot dot-gold"></span>Beacon</button>
+      </div>
+
+      <div class="dock-section">
+        <button id="btn-sb-launch" class="btn-launch btn-launch-sm">PULSE <kbd>SPACE</kbd></button>
+        <button id="btn-sb-clear" class="icon-btn" title="Clear Active Trails">Clear</button>
+        <button id="btn-share" class="icon-btn" title="Copy Shareable System URL">Share</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Sector Complete Overlay -->
+  <div id="victory-modal" class="modal-backdrop hidden">
+    <div class="modal-card victory-card">
+      <div class="victory-eyebrow">SOLSTICE RELAY IGNITED</div>
+      <h2 id="vic-title" class="victory-title">First Light</h2>
+      <div id="vic-stars" class="victory-stars">★★★</div>
+      <div class="victory-metrics">
+        <div class="metric">
+          <span class="metric-label">STARDUST MOTES</span>
+          <span id="vic-motes" class="metric-value">3 / 3</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">PEAK VELOCITY</span>
+          <span id="vic-speed" class="metric-value">342 u/s</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">FLIGHT TIME</span>
+          <span id="vic-time" class="metric-value">3.42 s</span>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-vic-replay" class="btn-secondary">Replay Sector</button>
+        <button id="btn-vic-next" class="btn-primary">Next Sector →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Constellation Star Chart Modal (Campaign Sectors + Sandbox Presets) -->
+  <div id="map-modal" class="modal-backdrop hidden">
+    <div class="modal-card map-card">
+      <div class="modal-header">
+        <div>
+          <div class="modal-eyebrow">OBSERVATORY CHART</div>
+          <h2 class="modal-title">The Solstice Relay</h2>
+        </div>
+        <button id="btn-map-close" class="icon-btn">Close</button>
+      </div>
+      <div id="map-sectors-grid" class="sectors-grid"></div>
+      <div class="map-divider">ARCHITECT COSMIC ORRERIES</div>
+      <div id="map-presets-grid" class="presets-grid"></div>
+    </div>
+  </div>
+
+  <!-- Controls & Physics Guide Modal -->
+  <div id="help-modal" class="modal-backdrop hidden">
+    <div class="modal-card help-card">
+      <div class="modal-header">
+        <div>
+          <div class="modal-eyebrow">OBSERVATORY MANUAL</div>
+          <h2 class="modal-title">Controls &amp; Relativistic Mechanics</h2>
+        </div>
+        <button id="btn-help-close" class="icon-btn">Close</button>
+      </div>
+      <div class="help-grid">
+        <div class="help-col">
+          <h3>Flight &amp; Sculpting</h3>
+          <ul>
+            <li><strong>Drag Aim Handle</strong> — Set launch angle &amp; velocity</li>
+            <li><strong>Drag Nodes</strong> — Move Gravity Wells &amp; Antigravity Repulsors live</li>
+            <li><strong>Scroll over Node</strong> — Tune mass / repulsion strength</li>
+            <li><strong>Scroll / Drag Space</strong> — Zoom &amp; pan observatory camera</li>
+            <li><strong>Right-Click Node</strong> — Remove placed node back to inventory</li>
+          </ul>
+        </div>
+        <div class="help-col">
+          <h3>Keyboard Shortcuts</h3>
+          <ul>
+            <li><kbd>Space</kbd> — Launch light-probe / Next sector</li>
+            <li><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> — Surgical aim (+ <kbd>Shift</kbd> ultra-fine)</li>
+            <li><kbd>R</kbd> Reset flight · <kbd>P</kbd> Pause · <kbd>[</kbd> <kbd>]</kbd> Time dilation</li>
+            <li><kbd>G</kbd> Spacetime grid · <kbd>F</kbd> Fit camera · <kbd>M</kbd> Mute</li>
+            <li><kbd>Delete</kbd> Remove selected node · <kbd>?</kbd> This guide</li>
+          </ul>
+        </div>
+      </div>
+      <div class="help-physics">
+        <strong>Physics Notes:</strong> Positive mass curves spacetime inward (blue/gold geodesics).
+        <strong>Antigravity Repulsors</strong> have negative mass and dome spacetime outward (emerald geodesics),
+        safely cushioning and deflecting probes. Skimming a Black Hole’s luminous <strong>Photon Sphere</strong>
+        grants a relativistic slingshot boost without crossing its event horizon.
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

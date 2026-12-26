@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Solstice Physics &amp; Level Verifier</title></head>
+<body>
+<pre id="output">RUNNING...</pre>
+<script type="module">
+import { PHYSICS, BODY_TYPES } from '../src/sim/constants.js';
+import { createWorldFromConfig, predictTrajectory, stepWorld, launchFromEmitter } from '../src/sim/physics.js';
+import { CAMPAIGN_LEVELS, SANDBOX_PRESETS, encodeLevelCode, decodeLevelCode } from '../src/sim/levels.js';
+
+function testLevel(lvl) {
+  // 1. Check default aim doesn't trivially win
+  const wDefault = createWorldFromConfig(lvl);
+  const defaultPred = predictTrajectory(wDefault, 900);
+
+  // 2. Search for clean winning solution (angle/speed + movable or deployable nodes)
+  let best = null;
+
+  const tryEval = (cfgMutator, angle, speed) => {
+    const w = createWorldFromConfig(lvl);
+    if (cfgMutator) cfgMutator(w);
+    w.emitters[0].angle = angle;
+    w.emitters[0].speed = speed;
+    const pred = predictTrajectory(w, 950);
+    if (pred.willWin) {
+      const motesHit = pred.hitMotes.size;
+      // Pick trajectory with max motes, or crisp clean path
+      const totalPts = pred.paths.reduce((a, p) => a + p.points.length, 0);
+      const score = motesHit * 1000 - Math.abs(totalPts - 140) * 0.5;
+      if (!best || score > best.score) {
+        best = {
+          score,
+          angle: Number(angle.toFixed(4)),
+          speed: Math.round(speed),
+          motesHit,
+          paths: pred.paths,
+          note: cfgMutator ? cfgMutator._desc : 'aim-only',
+        };
+      }
+    }
+  };
+
+  // Phase A: Pure aim + existing movable node scan
+  const movables = lvl.bodies.filter(b => b.movable);
+  const baseAng = lvl.emitters[0].angle;
+
+  if (movables.length === 0) {
+    for (let da = -1.2; da <= 1.2; da += 0.04) {
+      for (let spd = 140; spd <= 440; spd += 18) {
+        tryEval(null, baseAng + da, spd);
+      }
+    }
+  } else {
+    // Scan moving existing repulsor/well into helpful positions
+    const positions = [
+      [0, -180], [0, -210], [20, -195], [-20, -195],
+      [0, -155], [-60, -175], [60, -175], [-100, -160],
+      [-140, 120], [0, -120], [120, -110]
+    ];
+    for (const [mx, my] of positions) {
+      for (const mm of [-2.0, -2.8, -3.6, -4.4]) {
+        const mut = (w) => {
+          const mb = w.bodies.find(b => b.movable);
+          if (mb) { mb.x = mx; mb.y = my; mb.initX = mx; mb.initY = my; mb.mass = mm; }
+        };
+        mut._desc = `move(${mx},${my},m=${mm})`;
+        for (let da = -0.9; da <= 0.9; da += 0.06) {
+          for (let spd = 170; spd <= 400; spd += 25) {
+            tryEval(mut, baseAng + da, spd);
+          }
+        }
+      }
+    }
+  }
+
+  // Phase B: If inventory has deployable well/repulsor and not yet solved (or to find even richer solutions), scan placements!
+  if (!best && ((lvl.inventory?.well || 0) > 0 || (lvl.inventory?.repulsor || 0) > 0)) {
+    const addNode = (w, type, x, y, mass) => {
+      w.bodies.push({
+        id: `sol_${type}_${x}_${y}`,
+        type, x, y, vx: 0, vy: 0, initX: x, initY: y, initVx: 0, initVy: 0,
+        mass, radius: 22, softening: PHYSICS.NODE_SOFTENING,
+        dynamic: false, movable: true, passThrough: true, spectral: type === BODY_TYPES.REPULSOR ? 'mint' : 'sapphire',
+      });
+    };
+
+    const gridX = [-240, -140, -40, 60, 160, 260, 330];
+    const gridY = [-170, -85, 0, 85, 170];
+    const types = [];
+    if ((lvl.inventory?.well || 0) > 0) types.push([BODY_TYPES.WELL, 2.8], [BODY_TYPES.WELL, 4.0]);
+    if ((lvl.inventory?.repulsor || 0) > 0) types.push([BODY_TYPES.REPULSOR, -2.8], [BODY_TYPES.REPULSOR, -4.0]);
+
+    for (const [type, mass] of types) {
+      for (const nx of gridX) {
+        for (const ny of gridY) {
+          const mut = (w) => addNode(w, type, nx, ny, mass);
+          mut._desc = `place(${type},${nx},${ny},m=${mass})`;
+          for (let da = -0.8; da <= 0.8; da += 0.08) {
+            for (let spd = 180; spd <= 410; spd += 35) {
+              tryEval(mut, baseAng + da, spd);
+            }
+          }
+          if (best && best.motesHit >= 2) break;
+        }
+        if (best && best.motesHit >= 2) break;
+      }
+      if (best && best.motesHit >= 2) break;
+    }
+  }
+
+  // Sample 3 clean evenly-spaced points along the winning path(s) for ideal Stardust Mote placement
+  let suggestedMotes = null;
+  if (best && best.paths.length > 0) {
+    const allPts = [];
+    for (const p of best.paths) {
+      const valid = p.points.filter(pt => !pt.break);
+      for (let i = 4; i < valid.length - 4; i++) allPts.push(valid[i]);
+    }
+    if (allPts.length >= 6) {
+      const picks = [0.24, 0.52, 0.78].map(f => {
+        const pt = allPts[Math.floor(f * (allPts.length - 1))];
+        return { x: Math.round(pt.x), y: Math.round(pt.y) };
+      });
+      suggestedMotes = picks;
+    }
+  }
+
+  return {
+    id: lvl.id,
+    code: lvl.code,
+    title: lvl.title,
+    defaultWins: defaultPred.willWin,
+    solvable: Boolean(best),
+    solution: best ? {
+      angle: best.angle,
+      speed: best.speed,
+      motesHit: best.motesHit,
+      note: best.note,
+    } : null,
+    suggestedMotes,
+  };
+}
+
+// Also test N-body energy conservation on Figure-8 & Binary orbits + URL Codec round-trip
+function testPhysicsInvariants() {
+  // 1. Figure-8 three-body energy conservation over 4 seconds (480 steps)
+  const fig8 = createWorldFromConfig(SANDBOX_PRESETS[1]);
+  const energy = (bodies) => {
+    let ke = 0, pe = 0;
+    for (let i = 0; i < bodies.length; i++) {
+      const a = bodies[i];
+      ke += 0.5 * a.mass * (a.vx * a.vx + a.vy * a.vy);
+      for (let j = i + 1; j < bodies.length; j++) {
+        const b = bodies[j];
+        const r = Math.hypot(a.x - b.x, a.y - b.y + 1e-9);
+        pe -= (PHYSICS.G * a.mass * b.mass) / Math.hypot(r, 18);
+      }
+    }
+    return ke + pe;
+  };
+  const e0 = energy(fig8.bodies);
+  for (let i = 0; i < 480; i++) stepWorld(fig8, PHYSICS.DT);
+  const e1 = energy(fig8.bodies);
+  const relDrift = Math.abs((e1 - e0) / e0);
+
+  // 2. URL Codec round-trip
+  const wSample = createWorldFromConfig(SANDBOX_PRESETS[4]);
+  const code = encodeLevelCode(wSample);
+  const decoded = decodeLevelCode(code);
+  const codecOk = decoded.bodies.length === wSample.bodies.length &&
+                  decoded.wormholes.length === wSample.wormholes.length &&
+                  decoded.splitters.length === wSample.splitters.length;
+
+  return {
+    figure8EnergyDrift: Number(relDrift.toExponential(3)),
+    figure8Stable: relDrift < 0.005,
+    codecOk,
+    encodedBytes: code.length,
+  };
+}
+
+const results = {
+  invariants: testPhysicsInvariants(),
+  levels: CAMPAIGN_LEVELS.map(testLevel),
+};
+
+document.getElementById('output').textContent = JSON.stringify(results, null, 2);
+window.__VERIFY_DONE__ = results;
+</script>
+</body>
+</html>
