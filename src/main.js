@@ -1,12 +1,13 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Main Application Orchestrator
+ * ANTIGRAVITY: SOLSTICE — Main Application Orchestrator (v2.3)
  *
  * Ties together:
- *  - Symplectic N-body & orbital ballistics physics (120 Hz fixed-step accumulator)
- *  - Multi-pass WebGL2 HDR rendering engine + GPU particle system
- *  - Retina 2D telemetry & trajectory prediction overlay
- *  - Celestia procedural Web Audio synthesizer
- *  - Interactive spacetime sculpting, campaign progression, Architect Sandbox & Postcard export
+ *  - Symplectic 4th-order Yoshida physics (120 Hz fixed-step + cinematic micro time-dilation)
+ *  - Multi-pass Psychedelic WebGL2 HDR Engine with audio-reactive aurora & gravitational wave ripples
+ *  - Retina 2D telemetry, Phase Mirrors & Constellation Memory overlay
+ *  - Synesthetic Celestia procedural Web Audio synthesizer with live FFT analysis
+ *  - 18-sector 3-Act Campaign, Endless Cosmic Drift Zen Mode, 8-Orrery Architect Sandbox,
+ *    Undo/Redo sculpting, Cinema Mode, and Postcard PNG export
  */
 
 import { PHYSICS, STORAGE_KEYS, WORMHOLE_COLORS } from './sim/constants.js';
@@ -18,6 +19,7 @@ import {
   predictTrajectory,
 } from './sim/physics.js';
 import { CAMPAIGN_LEVELS, SANDBOX_PRESETS, decodeLevelCode } from './sim/levels.js';
+import { generateDriftSector } from './sim/driftGenerator.js';
 import { WebGLEngine } from './render/webglEngine.js';
 import { OverlayRenderer } from './render/overlayCanvas.js';
 import { CelestiaAudio } from './audio/celestiaAudio.js';
@@ -36,14 +38,33 @@ class SolsticeApp {
     this.audio = new CelestiaAudio();
 
     this.camera = { x: 0, y: 0, zoom: 1.0 };
+    this.cameraTarget = { x: 0, y: 0, zoom: 1.0 };
     this.timeScale = 1.0;
+    this._juiceTimeScale = 1.0; // smooth cinematic micro time-dilation on epic moments!
     this.paused = false;
+
     this.currentLevelIndex = 0;
     this.currentPresetIndex = 0;
-    this.progress = this._loadProgress();
+    this.progress = this._loadJSON(STORAGE_KEYS.PROGRESS, {});
+    this.settings = this._loadJSON(STORAGE_KEYS.SETTINGS, {
+      theme: 'hypernova',
+      psychedelia: 1.05,
+      quality: 'ultra',
+      flowPulse: true,
+      reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || false,
+    });
+    this.driftState = this._loadJSON(STORAGE_KEYS.DRIFT, { streak: 1, bestStreak: 0 });
+
+    // Apply persisted atmosphere settings
+    this.webgl.setTheme(this.settings.theme, true);
+    this.webgl.setPsychedelia(this.settings.psychedelia);
+    this.webgl.reducedMotion = Boolean(this.settings.reducedMotion);
+    this.webgl.setQuality(this.settings.quality || 'ultra');
+    this.audio.flowPulseEnabled = this.settings.flowPulse !== false;
 
     this.uiState = {
       titleOpen: true,
+      cinemaMode: false,
       activeTool: 'select',
       selectedEntity: null,
       selectedKind: null,
@@ -55,26 +76,27 @@ class SolsticeApp {
       hideAim: false,
     };
 
+    this._undoStack = [];
+    this._redoStack = [];
     this._prediction = null;
     this._predictionDirty = true;
     this._accumulator = 0;
     this._lastFrameTime = performance.now();
     this._elapsed = 0;
+    this._wakeTimer = 0;
     this._events = [];
 
-    // Boot directly into the gorgeous live Solstice Star background behind the title card!
-    // Pre-warm 3.2 seconds of orbital physics so luminous starlight ribbons are already weaving on Frame 0!
+    // Boot directly into the live Solstice Star cosmic mandala behind the title card!
     this.world = createWorldFromConfig(SANDBOX_PRESETS[0]);
     for (let i = 0; i < 380; i++) {
       stepWorld(this.world, PHYSICS.DT, null);
     }
+
     this.hud = new HudController(this);
     this.input = new InputController(this.overlayCanvas, this);
 
     this._handleResize();
     window.addEventListener('resize', () => this._handleResize());
-
-    // Check if opened with a shared custom level hash (#level=...)
     this._checkSharedHash();
 
     // Expose clean API for automated QA & inspection
@@ -82,35 +104,52 @@ class SolsticeApp {
       app: this,
       levels: CAMPAIGN_LEVELS,
       presets: SANDBOX_PRESETS,
+      generateDriftSector,
       physics: { createWorldFromConfig, resetFlight, launchFromEmitter, stepWorld, predictTrajectory },
     };
 
     requestAnimationFrame((now) => this._loop(now));
   }
 
-  _loadProgress() {
+  _loadJSON(key, fallback) {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEYS.PROGRESS) || '{}');
+      const raw = localStorage.getItem(key);
+      return raw ? { ...fallback, ...JSON.parse(raw) } : { ...fallback };
     } catch {
-      return {};
+      return { ...fallback };
     }
   }
 
-  _saveProgress() {
+  _saveJSON(key, obj) {
     try {
-      localStorage.setItem(STORAGE_KEYS.PROGRESS, JSON.stringify(this.progress));
+      localStorage.setItem(key, JSON.stringify(obj));
     } catch {}
+  }
+
+  updateSettings(partial) {
+    Object.assign(this.settings, partial);
+    if (partial.theme) this.webgl.setTheme(partial.theme);
+    if (partial.psychedelia !== undefined) this.webgl.setPsychedelia(partial.psychedelia);
+    if (partial.quality) this.webgl.setQuality(partial.quality);
+    if (partial.flowPulse !== undefined) this.audio.flowPulseEnabled = Boolean(partial.flowPulse);
+    if (partial.reducedMotion !== undefined) this.webgl.reducedMotion = Boolean(partial.reducedMotion);
+    this._saveJSON(STORAGE_KEYS.SETTINGS, this.settings);
+    this.hud.syncAll();
   }
 
   _checkSharedHash() {
     const params = new URLSearchParams(window.location.search);
+    const themeParam = params.get('theme');
+    if (themeParam) this.webgl.setTheme(themeParam, true);
+
     const qa = params.get('qa');
     if (qa) {
       const [kind, idxStr] = qa.split(':');
       const idx = Number(idxStr) || 0;
       this.hud.dismissTitle();
-      if (kind === 'level') this.loadCampaignLevel(idx);
+      if (kind === 'level') this.loadCampaignLevel(idx, false);
       else if (kind === 'preset') this.loadSandboxPreset(idx);
+      else if (kind === 'drift') this.startCosmicDrift(idx || 1, false);
       return;
     }
 
@@ -121,9 +160,7 @@ class SolsticeApp {
         this.hud.dismissTitle();
         this.loadWorldConfig(cfg);
         this.hud.showToast(`Loaded shared sector: ${cfg.title}`);
-      } catch {
-        // Ignore malformed hash
-      }
+      } catch {}
     }
   }
 
@@ -132,45 +169,125 @@ class SolsticeApp {
     const h = window.innerHeight;
     this.webgl.resize(w, h);
     this.overlay.resize(w, h);
-    this.fitCamera();
+    this.fitCamera(true);
   }
 
-  fitCamera() {
+  fitCamera(instant = false) {
     const w = window.innerWidth;
     const h = window.innerHeight;
     const radius = this.world?.viewRadius || 620;
     const zoomX = (w * 0.46) / radius;
     const zoomY = (h * 0.44) / (radius * 0.62);
-    this.camera.x = 0;
-    this.camera.y = 0;
-    this.camera.zoom = Math.max(0.45, Math.min(1.35, Math.min(zoomX, zoomY)));
+    const targetZoom = Math.max(0.45, Math.min(1.35, Math.min(zoomX, zoomY)));
+    this.cameraTarget.x = 0;
+    this.cameraTarget.y = 0;
+    this.cameraTarget.zoom = targetZoom;
+    if (instant) {
+      this.camera.x = 0;
+      this.camera.y = 0;
+      this.camera.zoom = targetZoom;
+    }
   }
 
-  loadWorldConfig(config) {
+  /** Undo/Redo snapshot capturing player-edited bodies, mirrors & emitters */
+  _captureSnapshot() {
+    const w = this.world;
+    return JSON.stringify({
+      inventory: { ...w.inventory },
+      placedNodes: w.placedNodes,
+      emitters: w.emitters.map(e => ({ id: e.id, x: e.x, y: e.y, angle: e.angle, speed: e.speed, streamInterval: e.streamInterval })),
+      bodies: w.bodies.map(b => ({ ...b, trail: [] })),
+      mirrors: (w.mirrors || []).map(m => ({ ...m })),
+      wormholes: w.wormholes.map(wh => ({ ...wh })),
+      splitters: w.splitters.map(s => ({ ...s })),
+      gates: w.gates.map(g => ({ ...g })),
+      beacons: w.beacons.map(bc => ({ ...bc })),
+    });
+  }
+
+  _restoreSnapshot(raw) {
+    const snap = JSON.parse(raw);
+    const w = this.world;
+    w.inventory = { ...snap.inventory };
+    w.placedNodes = snap.placedNodes;
+    w.bodies = snap.bodies;
+    w.mirrors = snap.mirrors || [];
+    w.wormholes = snap.wormholes;
+    w.splitters = snap.splitters;
+    w.gates = snap.gates;
+    w.beacons = snap.beacons;
+    snap.emitters.forEach((se, idx) => {
+      if (w.emitters[idx]) Object.assign(w.emitters[idx], se);
+    });
+    this.selectEntity(null);
+    this.onWorldEdited();
+    this.hud.syncAll();
+  }
+
+  pushUndoSnapshot() {
+    this._undoStack.push(this._captureSnapshot());
+    if (this._undoStack.length > 40) this._undoStack.shift();
+    this._redoStack.length = 0;
+  }
+
+  undo() {
+    if (this._undoStack.length === 0) return;
+    this._redoStack.push(this._captureSnapshot());
+    const prev = this._undoStack.pop();
+    this._restoreSnapshot(prev);
+    this.audio.playUiTick(460);
+    this.hud.showToast('Undo', 900);
+  }
+
+  redo() {
+    if (this._redoStack.length === 0) return;
+    this._undoStack.push(this._captureSnapshot());
+    const next = this._redoStack.pop();
+    this._restoreSnapshot(next);
+    this.audio.playUiTick(640);
+    this.hud.showToast('Redo', 900);
+  }
+
+  loadWorldConfig(config, withWarp = false) {
     this.world = createWorldFromConfig(config);
     this.paused = false;
+    this._undoStack.length = 0;
+    this._redoStack.length = 0;
     this.setActiveTool('select');
     this.selectEntity(null);
     this.webgl.clearParticles();
     this.overlay.clearEffects();
     this.audio.setScale(this.world.ambientScale || 'solstice');
-    this.fitCamera();
+    this.fitCamera(!withWarp);
+    if (withWarp) {
+      this.camera.zoom = this.cameraTarget.zoom * 0.65;
+      this.webgl.triggerHyperspaceWarp(1.0);
+      this.audio.playHyperspaceWarp();
+    }
     this._predictionDirty = true;
     this.hud.closeModals();
     this.hud.syncAll();
   }
 
-  loadCampaignLevel(index) {
+  loadCampaignLevel(index, withWarp = false) {
     const clamped = ((index % CAMPAIGN_LEVELS.length) + CAMPAIGN_LEVELS.length) % CAMPAIGN_LEVELS.length;
     this.currentLevelIndex = clamped;
-    this.loadWorldConfig(CAMPAIGN_LEVELS[clamped]);
+    this.loadWorldConfig(CAMPAIGN_LEVELS[clamped], withWarp);
+  }
+
+  startCosmicDrift(streak = null, withWarp = true) {
+    const nextStreak = streak ?? (this.driftState.streak || 1);
+    this.driftState.streak = nextStreak;
+    this._saveJSON(STORAGE_KEYS.DRIFT, this.driftState);
+    const cfg = generateDriftSector(nextStreak);
+    this.loadWorldConfig(cfg, withWarp);
+    this.hud.showToast(`Cosmic Drift · Constellation #${nextStreak}`, 2200);
   }
 
   loadSandboxPreset(index) {
     const clamped = ((index % SANDBOX_PRESETS.length) + SANDBOX_PRESETS.length) % SANDBOX_PRESETS.length;
     this.currentPresetIndex = clamped;
     this.loadWorldConfig(SANDBOX_PRESETS[clamped]);
-    // Pre-warm continuous-stream cosmic orreries so glowing ribbons are already alive!
     if (this.world.emitters.some(e => e.streamInterval > 0)) {
       for (let i = 0; i < 320; i++) stepWorld(this.world, PHYSICS.DT, null);
     }
@@ -179,17 +296,21 @@ class SolsticeApp {
   prevLevel() {
     if (this.world.mode === 'campaign') {
       this.loadCampaignLevel(this.currentLevelIndex - 1);
+    } else if (this.world.mode === 'drift') {
+      this.startCosmicDrift(Math.max(1, (this.driftState.streak || 1) - 1), true);
     }
   }
 
   nextLevel() {
     if (this.world.mode === 'campaign') {
       if (this.currentLevelIndex < CAMPAIGN_LEVELS.length - 1) {
-        this.loadCampaignLevel(this.currentLevelIndex + 1);
+        this.loadCampaignLevel(this.currentLevelIndex + 1, true);
       } else {
-        this.loadSandboxPreset(0);
-        this.hud.showToast('Solstice Relay Complete! Welcome to Architect Sandbox ✦', 3600);
+        this.startCosmicDrift(1, true);
+        this.hud.showToast('All 18 Solstice Sectors Awakened! Entering Endless Cosmic Drift ✦', 3600);
       }
+    } else if (this.world.mode === 'drift') {
+      this.startCosmicDrift((this.driftState.streak || 1) + 1, true);
     }
   }
 
@@ -212,12 +333,14 @@ class SolsticeApp {
       const idx = w.bodies.indexOf(entity);
       if (idx !== -1) {
         w.bodies.splice(idx, 1);
-        if (w.mode === 'campaign' && entity.playerPlaced) {
+        if ((w.mode === 'campaign' || w.mode === 'drift') && entity.playerPlaced) {
           if (entity.type === 'well') w.inventory.well = (w.inventory.well || 0) + 1;
           if (entity.type === 'repulsor') w.inventory.repulsor = (w.inventory.repulsor || 0) + 1;
           w.placedNodes = Math.max(0, w.placedNodes - 1);
         }
       }
+    } else if (kind === 'mirror') {
+      w.mirrors = (w.mirrors || []).filter(x => x.id !== entity.id);
     } else if (kind === 'wormhole') {
       w.wormholes = w.wormholes.filter(x => x.id !== entity.id && x.id !== entity.pairId);
     } else if (kind === 'splitter') {
@@ -237,7 +360,9 @@ class SolsticeApp {
   }
 
   onWorldEdited() {
-    if (this.world.mode === 'campaign' && (this.world.status === 'flying' || this.world.status === 'failed')) {
+    if ((this.world.mode === 'campaign' || this.world.mode === 'drift') &&
+        !this.world.continuousFlow &&
+        (this.world.status === 'flying' || this.world.status === 'failed')) {
       resetFlight(this.world, true);
     }
     this._predictionDirty = true;
@@ -247,7 +372,7 @@ class SolsticeApp {
   triggerLaunch() {
     this.audio.unlock();
     const w = this.world;
-    if (w.mode === 'campaign') {
+    if (w.mode === 'campaign' || w.mode === 'drift') {
       if (w.status === 'flying' || w.status === 'failed' || w.status === 'won') {
         resetFlight(w, true);
         this.hud.closeModals();
@@ -284,6 +409,27 @@ class SolsticeApp {
     this.hud.syncAll();
   }
 
+  toggleCinemaMode() {
+    this.uiState.cinemaMode = !this.uiState.cinemaMode;
+    this.hud.syncCinemaMode();
+    if (!this.uiState.cinemaMode) {
+      this.hud.showToast('Observatory HUD Restored', 1200);
+    }
+  }
+
+  toggleContinuousFlow() {
+    if (this.world.mode === 'sandbox') return;
+    this.world.continuousFlow = !this.world.continuousFlow;
+    if (this.world.continuousFlow) {
+      this.audio.unlock();
+      this.hud.showToast('Live Flow Stream ON — sculpt spacetime in real time! (L)', 2400);
+    } else {
+      this.resetCurrentFlight();
+      this.hud.showToast('Live Flow Stream OFF', 1400);
+    }
+    this.hud.syncAll();
+  }
+
   setTimeScale(scale) {
     this.timeScale = scale;
     this.hud.syncAll();
@@ -297,7 +443,7 @@ class SolsticeApp {
 
   toggleGrid() {
     this.webgl.gridOpacity = this.webgl.gridOpacity > 0.1 ? 0.0 : 0.85;
-    this.webgl.contourOpacity = this.webgl.gridOpacity > 0.1 ? 0.75 : 0.0;
+    this.webgl.contourOpacity = this.webgl.gridOpacity > 0.1 ? 0.78 : 0.0;
     this.hud.syncAll();
   }
 
@@ -307,7 +453,6 @@ class SolsticeApp {
     this.hud.syncAll();
   }
 
-  /** Capture a high-res composite PNG postcard of WebGL + subtle Overlay */
   capturePostcard() {
     const out = document.createElement('canvas');
     out.width = this.glCanvas.width;
@@ -316,10 +461,9 @@ class SolsticeApp {
     ctx.drawImage(this.glCanvas, 0, 0);
     ctx.drawImage(this.overlayCanvas, 0, 0, out.width, out.height);
 
-    // Subtle Observatory watermark stamp
     ctx.save();
     ctx.font = `600 ${Math.round(14 * this.webgl.dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    ctx.fillStyle = 'rgba(255, 227, 148, 0.72)';
+    ctx.fillStyle = 'rgba(255, 227, 148, 0.78)';
     ctx.fillText(`ANTIGRAVITY // SOLSTICE  ·  ${this.world.code} ${this.world.title.toUpperCase()}`, 26 * this.webgl.dpr, out.height - 24 * this.webgl.dpr);
     ctx.restore();
 
@@ -334,6 +478,11 @@ class SolsticeApp {
     return Math.max(-0.85, Math.min(0.85, (wx - this.camera.x) / 520));
   }
 
+  _triggerJuiceDip(factor = 0.42) {
+    if (this.webgl.reducedMotion) return;
+    this._juiceTimeScale = Math.min(this._juiceTimeScale, factor);
+  }
+
   _processEvents(events) {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
@@ -343,92 +492,120 @@ class SolsticeApp {
         case 'launch': {
           const sn = (ev.speed - PHYSICS.MIN_LAUNCH_SPEED) / (PHYSICS.MAX_LAUNCH_SPEED - PHYSICS.MIN_LAUNCH_SPEED);
           this.audio.playLaunch(sn, pan);
-          this.webgl.spawnParticles(ev.x, ev.y, 18, {
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.60, [1.0, 0.86, 0.48]);
+          this.webgl.spawnParticles(ev.x, ev.y, 24, {
             angle: Math.atan2(ev.vy, ev.vx),
-            spread: 0.7,
+            spread: 0.72,
             speedMin: 40,
-            speedMax: 150,
-            lifeMin: 0.25,
-            lifeMax: 0.55,
+            speedMax: 165,
+            lifeMin: 0.28,
+            lifeMax: 0.62,
             sizeMin: 3,
-            sizeMax: 7,
+            sizeMax: 8,
             color: [1.0, 0.88, 0.56],
           });
-          this.overlay.addRing(ev.x, ev.y, 44, '#ffe394', 0.38, 1.6);
+          this.overlay.addRing(ev.x, ev.y, 48, '#ffe394', 0.40, 1.7);
           break;
         }
         case 'periapsis': {
           const sn = Math.min(1, Math.max(0, (ev.speed - 160) / 340));
           const isAnti = ev.body.mass < 0;
-          this.audio.playPeriapsis(ev.body.noteOffset || 0, sn, isAnti, pan);
-          this.webgl.spawnParticles(ev.x, ev.y, 14, {
+          this.audio.playPeriapsis(ev.body.noteOffset || 0, sn, isAnti, pan, ev.combo || 1);
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.52, isAnti ? [0.18, 1.0, 0.80] : [1.0, 0.84, 0.42]);
+          this.webgl.spawnParticles(ev.x, ev.y, 18, {
             speedMin: 30,
-            speedMax: 120,
-            lifeMin: 0.3,
-            lifeMax: 0.7,
+            speedMax: 135,
+            lifeMin: 0.32,
+            lifeMax: 0.75,
             sizeMin: 3,
-            sizeMax: 8,
-            color: isAnti ? [0.22, 0.96, 0.78] : [1.0, 0.84, 0.45],
+            sizeMax: 9,
+            color: isAnti ? [0.22, 0.98, 0.80] : [1.0, 0.84, 0.45],
           });
+          break;
+        }
+        case 'mirror': {
+          this.audio.playMirrorBounce(ev.mirror.noteIndex || 3, pan, ev.combo || 1);
+          this.webgl.triggerPulse(0.007, 3.2);
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.82, [0.95, 0.52, 1.0]);
+          this.webgl.spawnParticles(ev.x, ev.y, 34, {
+            speedMin: 55,
+            speedMax: 210,
+            lifeMin: 0.35,
+            lifeMax: 0.9,
+            sizeMin: 4,
+            sizeMax: 10,
+            color: [0.96, 0.64, 1.0],
+          });
+          this.overlay.addRing(ev.x, ev.y, 78, '#f5a8ff', 0.52, 2.0);
+          this.overlay.addCallout(ev.x, ev.y, 'PHASE REFLECT ✧', '#f5b8ff');
           break;
         }
         case 'photon_skim': {
           this.audio.playPhotonSkim(pan);
-          this.webgl.triggerPulse(0.009, 4.5);
-          this.webgl.spawnParticles(ev.x, ev.y, 42, {
-            speedMin: 60,
-            speedMax: 240,
-            lifeMin: 0.4,
-            lifeMax: 0.95,
+          this._triggerJuiceDip(0.55);
+          this.webgl.triggerPulse(0.011, 5.2);
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 1.05, [1.0, 0.72, 0.28]);
+          this.webgl.spawnParticles(ev.x, ev.y, 50, {
+            speedMin: 65,
+            speedMax: 260,
+            lifeMin: 0.42,
+            lifeMax: 1.0,
             sizeMin: 4,
-            sizeMax: 10,
+            sizeMax: 11,
             color: [1.0, 0.78, 0.35],
           });
-          this.overlay.addRing(ev.x, ev.y, 88, '#ffb85c', 0.55, 2.2);
+          this.overlay.addRing(ev.x, ev.y, 96, '#ffb85c', 0.58, 2.3);
           this.overlay.addCallout(ev.x, ev.y, 'PHOTON BOOST +6%', '#ffd17a');
           break;
         }
         case 'gate': {
-          this.audio.playGate(ev.gate.noteIndex, pan);
-          this.overlay.addRing(ev.x, ev.y, 82, '#62f5d1', 0.62, 2.0);
-          this.webgl.spawnParticles(ev.x, ev.y, 26, {
+          this.audio.playGate(ev.gate.noteIndex, pan, ev.combo || 1);
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.78, [0.32, 0.98, 0.82]);
+          this.overlay.addRing(ev.x, ev.y, 88, '#62f5d1', 0.65, 2.1);
+          this.webgl.spawnParticles(ev.x, ev.y, 30, {
             speedMin: 35,
-            speedMax: 145,
+            speedMax: 160,
             lifeMin: 0.35,
-            lifeMax: 0.85,
-            color: [0.38, 0.96, 0.82],
+            lifeMax: 0.90,
+            color: [0.38, 0.98, 0.84],
           });
           break;
         }
         case 'mote': {
-          this.audio.playMote(ev.count, pan);
-          this.overlay.addRing(ev.x, ev.y, 58, '#6ceaff', 0.48, 1.8);
-          this.webgl.spawnParticles(ev.x, ev.y, 24, {
-            speedMin: 30,
-            speedMax: 125,
-            lifeMin: 0.35,
-            lifeMax: 0.85,
-            color: [0.48, 0.94, 1.0],
+          this.audio.playMote(ev.count, pan, ev.combo || 1);
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.55, [0.42, 0.94, 1.0]);
+          this.overlay.addRing(ev.x, ev.y, 62, '#6ceaff', 0.50, 1.9);
+          this.webgl.spawnParticles(ev.x, ev.y, 28, {
+            speedMin: 32,
+            speedMax: 135,
+            lifeMin: 0.38,
+            lifeMax: 0.92,
+            color: [0.46, 0.95, 1.0],
           });
           break;
         }
         case 'wormhole': {
           this.audio.playWormhole(pan);
+          this._triggerJuiceDip(0.58);
           const wc = WORMHOLE_COLORS[ev.from.colorIndex % WORMHOLE_COLORS.length];
-          this.overlay.addRing(ev.entryX, ev.entryY, 76, wc.hex, 0.55, 2.2);
-          this.overlay.addRing(ev.exitX, ev.exitY, 92, wc.hex, 0.65, 2.4);
-          this.webgl.spawnParticles(ev.entryX, ev.entryY, 26, { speedMin: 40, speedMax: 150, color: wc.rgb });
-          this.webgl.spawnParticles(ev.exitX, ev.exitY, 34, { speedMin: 50, speedMax: 190, color: wc.rgb });
-          this.webgl.triggerPulse(0.006, 2.5);
+          this.webgl.addSpacetimeRipple(ev.entryX, ev.entryY, 0.85, wc.rgb);
+          this.webgl.addSpacetimeRipple(ev.exitX, ev.exitY, 1.0, wc.rgb);
+          this.overlay.addRing(ev.entryX, ev.entryY, 80, wc.hex, 0.55, 2.2);
+          this.overlay.addRing(ev.exitX, ev.exitY, 98, wc.hex, 0.68, 2.4);
+          this.webgl.spawnParticles(ev.entryX, ev.entryY, 30, { speedMin: 40, speedMax: 160, color: wc.rgb });
+          this.webgl.spawnParticles(ev.exitX, ev.exitY, 40, { speedMin: 55, speedMax: 210, color: wc.rgb });
+          this.webgl.triggerPulse(0.008, 3.2);
           break;
         }
         case 'split': {
           this.audio.playSplit(pan);
-          this.overlay.addRing(ev.x, ev.y, 84, '#b8ecff', 0.55, 2.0);
-          this.webgl.spawnParticles(ev.x, ev.y, 32, {
-            speedMin: 50,
-            speedMax: 190,
-            color: [0.78, 0.94, 1.0],
+          this._triggerJuiceDip(0.55);
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.92, [0.76, 0.92, 1.0]);
+          this.overlay.addRing(ev.x, ev.y, 92, '#b8ecff', 0.58, 2.1);
+          this.webgl.spawnParticles(ev.x, ev.y, 38, {
+            speedMin: 55,
+            speedMax: 210,
+            color: [0.80, 0.94, 1.0],
           });
           this.overlay.addCallout(ev.x, ev.y, `PRISM ×${ev.count}`, '#bfe9ff');
           break;
@@ -436,28 +613,31 @@ class SolsticeApp {
         case 'beacon_ignite': {
           const litCount = this.world.beacons.filter(b => b.ignited).length;
           this.audio.playBeaconIgnite(litCount - 1, pan);
-          this.webgl.triggerPulse(0.011, 5.5);
-          this.overlay.addRing(ev.x, ev.y, 165, '#ffe394', 0.95, 2.8);
-          this.overlay.addRing(ev.x, ev.y, 105, '#38f5c7', 0.72, 1.8);
-          this.webgl.spawnParticles(ev.x, ev.y, 75, {
-            speedMin: 45,
-            speedMax: 240,
-            lifeMin: 0.55,
-            lifeMax: 1.45,
+          this._triggerJuiceDip(0.38);
+          this.webgl.triggerPulse(0.013, 6.2);
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 1.35, [1.0, 0.88, 0.44]);
+          this.overlay.addRing(ev.x, ev.y, 185, '#ffe394', 1.05, 3.0);
+          this.overlay.addRing(ev.x, ev.y, 118, '#38f5c7', 0.78, 2.0);
+          this.webgl.spawnParticles(ev.x, ev.y, 95, {
+            speedMin: 50,
+            speedMax: 280,
+            lifeMin: 0.6,
+            lifeMax: 1.6,
             sizeMin: 4,
-            sizeMax: 12,
+            sizeMax: 13,
             color: [1.0, 0.88, 0.48],
           });
-          this.overlay.addCallout(ev.x, ev.y, 'BEACON IGNITED ✦', '#ffe394', 1.5);
+          this.overlay.addCallout(ev.x, ev.y, 'BEACON IGNITED ✦', '#ffe394', 1.6);
           break;
         }
         case 'event_horizon': {
           this.audio.playEventHorizon(pan);
-          this.webgl.triggerPulse(0.012, 6.0);
-          this.overlay.addRing(ev.x, ev.y, 68, '#ff7b3b', 0.55, 2.2);
-          this.webgl.spawnParticles(ev.x, ev.y, 36, {
+          this.webgl.triggerPulse(0.014, 6.5);
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.95, [1.0, 0.36, 0.16]);
+          this.overlay.addRing(ev.x, ev.y, 72, '#ff7b3b', 0.58, 2.3);
+          this.webgl.spawnParticles(ev.x, ev.y, 44, {
             speedMin: 20,
-            speedMax: 120,
+            speedMax: 130,
             color: [1.0, 0.45, 0.20],
           });
           this.overlay.addCallout(ev.x, ev.y, 'EVENT HORIZON', '#ff8c66');
@@ -465,11 +645,12 @@ class SolsticeApp {
         }
         case 'impact': {
           this.audio.playImpact(pan);
-          this.webgl.triggerPulse(0.005, 3.5);
-          this.overlay.addRing(ev.x, ev.y, 52, '#ffad66', 0.45, 1.8);
-          this.webgl.spawnParticles(ev.x, ev.y, 28, {
+          this.webgl.triggerPulse(0.006, 3.8);
+          this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.48, [1.0, 0.65, 0.32]);
+          this.overlay.addRing(ev.x, ev.y, 56, '#ffad66', 0.48, 1.9);
+          this.webgl.spawnParticles(ev.x, ev.y, 32, {
             speedMin: 35,
-            speedMax: 165,
+            speedMax: 175,
             color: [1.0, 0.68, 0.36],
           });
           break;
@@ -483,17 +664,35 @@ class SolsticeApp {
           if (w.motes.length > 0 && collected === w.motes.length) stars = 3;
           else if (w.motes.length === 0 && w.placedNodes <= w.parNodes) stars = 3;
 
-          const prev = this.progress[w.id]?.stars || 0;
-          if (stars > prev) {
-            this.progress[w.id] = { stars };
-            this._saveProgress();
-          }
+          const rank = (stars === 3 && w.maxFlowCombo >= 5) ? 'S+' : (stars === 3 ? 'S' : (stars === 2 ? 'A' : 'B'));
 
-          setTimeout(() => {
-            if (this.world === w && w.status === 'won') {
-              this.hud.showVictory(w, stars);
+          if (w.mode === 'campaign') {
+            const prev = this.progress[w.id]?.stars || 0;
+            const prevRank = this.progress[w.id]?.rank || '';
+            const bestRank = (rank === 'S+' || prevRank === 'S+') ? 'S+' : (rank === 'S' || prevRank === 'S') ? 'S' : rank;
+            if (stars >= prev) {
+              this.progress[w.id] = { stars: Math.max(stars, prev), rank: bestRank };
+              this._saveJSON(STORAGE_KEYS.PROGRESS, this.progress);
             }
-          }, 950);
+            setTimeout(() => {
+              if (this.world === w && w.status === 'won') {
+                this.hud.showVictory(w, stars, rank);
+              }
+            }, 950);
+          } else if (w.mode === 'drift') {
+            // Seamless hypnotic Cosmic Drift hyperspace auto-glide!
+            const curStreak = this.driftState.streak || 1;
+            if (curStreak > (this.driftState.bestStreak || 0)) {
+              this.driftState.bestStreak = curStreak;
+              this._saveJSON(STORAGE_KEYS.DRIFT, this.driftState);
+            }
+            this.hud.showToast(`✦ Constellation #${curStreak} Awakened · Rank ${rank} · Gliding deeper...`, 2000);
+            setTimeout(() => {
+              if (this.world === w && w.status === 'won') {
+                this.startCosmicDrift(curStreak + 1, true);
+              }
+            }, 1450);
+          }
           break;
         }
         case 'flight_ended': {
@@ -509,9 +708,18 @@ class SolsticeApp {
     this._lastFrameTime = now;
     this._elapsed += rawDt;
 
+    // Smooth camera interpolation (silky Fit, Drift transitions & pan/zoom)
+    const camLerp = Math.min(1, rawDt * 7.5);
+    this.camera.x += (this.cameraTarget.x - this.camera.x) * camLerp;
+    this.camera.y += (this.cameraTarget.y - this.camera.y) * camLerp;
+    this.camera.zoom += (this.cameraTarget.zoom - this.camera.zoom) * camLerp;
+
+    // Smooth recovery from cinematic micro time-dilation
+    this._juiceTimeScale += (1.0 - this._juiceTimeScale) * Math.min(1, rawDt * 6.5);
+
     // Fixed-timestep physics integration
     if (!this.paused) {
-      const scaledDt = rawDt * this.timeScale;
+      const scaledDt = rawDt * this.timeScale * this._juiceTimeScale;
       this._accumulator += scaledDt;
       let steps = 0;
       const maxSub = 8;
@@ -528,21 +736,60 @@ class SolsticeApp {
       }
     }
 
+    // Subtle psychedelic stardust wake shedding along active light-probes!
+    this._wakeTimer += rawDt;
+    if (this._wakeTimer >= 0.032) {
+      this._wakeTimer = 0;
+      let maxSpeed = 0;
+      let antiSum = 0;
+      let aliveCount = 0;
+      for (const p of this.world.probes) {
+        if (!p.alive) continue;
+        aliveCount++;
+        const spd = Math.hypot(p.vx, p.vy);
+        if (spd > maxSpeed) maxSpeed = spd;
+        const lastPt = p.trail[p.trail.length - 1];
+        const anti = lastPt?.antigrav || 0;
+        antiSum += anti;
+        if (Math.random() < 0.72) {
+          this.webgl.spawnParticles(p.x, p.y, 1, {
+            speedMin: 6,
+            speedMax: 32,
+            lifeMin: 0.28,
+            lifeMax: 0.65,
+            sizeMin: 2.2,
+            sizeMax: 5.5,
+            drag: 0.94,
+            color: anti > 0.35 ? [0.22, 1.0, 0.82] : [1.0, 0.86, 0.48],
+          });
+        }
+      }
+      const speedNorm = Math.min(1, Math.max(0, (maxSpeed - 150) / 360));
+      const avgAnti = aliveCount > 0 ? antiSum / aliveCount : 0;
+      this.audio.updateFlightState(speedNorm, avgAnti, this.world.flowEnergy || 0, aliveCount);
+    }
+
     // Recompute live predictive trajectory when world edited or when live orbiting
     const shouldShowPred = !this.uiState.titleOpen &&
-      (this.world.mode === 'campaign' ? this.world.status !== 'flying' && this.world.status !== 'won' : this.world.emitters.some(e => e.streamInterval === 0));
+      (this.world.mode !== 'sandbox'
+        ? (this.world.status !== 'flying' && this.world.status !== 'won') || Boolean(this.world.continuousFlow)
+        : this.world.emitters.some(e => e.streamInterval === 0));
 
     this.uiState.hidePrediction = !shouldShowPred;
-    this.uiState.hideAim = this.uiState.titleOpen || (this.world.mode === 'campaign' && this.world.status === 'flying');
+    this.uiState.hideAim = this.uiState.titleOpen || (this.world.mode !== 'sandbox' && this.world.status === 'flying' && !this.world.continuousFlow);
 
     if (shouldShowPred && (this._predictionDirty || this.world.liveOrbit || this.world.mode === 'sandbox')) {
       this._prediction = predictTrajectory(this.world);
       this._predictionDirty = false;
     }
 
-    // Update GPU particle simulation & vector shockwaves
-    this.webgl.updateParticles(rawDt);
+    // Read real-time Web Audio FFT bands & drive WebGL2 synesthesia!
+    const audioMetrics = this.audio.getAudioMetrics(this._elapsed);
+    this.webgl.updateParticles(rawDt, audioMetrics, this.world.flowEnergy || 0);
     this.overlay.update(rawDt);
+
+    // Subtle flight-focus HUD dimming & live Flow meter pulse
+    this.hud.updateFrame(this.world, audioMetrics);
 
     // Render WebGL2 HDR multi-pass cosmos + Retina 2D Telemetry Overlay
     this.webgl.render(this.world, this.camera, this._elapsed);
