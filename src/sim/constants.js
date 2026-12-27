@@ -1,5 +1,5 @@
 /**
- * Core physical constants, palettes, and type definitions for ANTIGRAVITY: SOLSTICE.
+ * Core physical constants, visual themes, palettes, and type definitions for ANTIGRAVITY: SOLSTICE.
  */
 
 export const PHYSICS = {
@@ -14,22 +14,24 @@ export const PHYSICS = {
   /** Softening for player-placed pass-through wells/repulsors */
   NODE_SOFTENING: 24,
   /** Max probe flight duration before auto-fade (seconds) */
-  MAX_PROBE_LIFETIME: 16,
+  MAX_PROBE_LIFETIME: 18,
   /** Max total simulation steps for predictive trajectory lookahead */
-  PREDICT_STEPS: 780,
+  PREDICT_STEPS: 840,
   /** World bounds beyond which probes escape to deep space */
-  WORLD_BOUND: 1150,
+  WORLD_BOUND: 1220,
   /** Wormhole transit cooldown to avoid instant re-entry oscillation */
   WORMHOLE_COOLDOWN: 0.22,
   /** Splitter cooldown per prism ID */
   SPLITTER_COOLDOWN: 0.35,
+  /** Mirror reflection cooldown per mirror ID */
+  MIRROR_COOLDOWN: 0.08,
   /** Max simultaneous active probes (guards against infinite splitter loops) */
-  MAX_PROBES: 48,
+  MAX_PROBES: 56,
   /** Max split depth per probe */
   MAX_SPLIT_DEPTH: 3,
   /** Launch speed bounds */
   MIN_LAUNCH_SPEED: 80,
-  MAX_LAUNCH_SPEED: 520,
+  MAX_LAUNCH_SPEED: 540,
   DEFAULT_LAUNCH_SPEED: 260,
 };
 
@@ -40,26 +42,70 @@ export const BODY_TYPES = {
   WELL: 'well',
   PLANET: 'planet',
   ASTEROID: 'asteroid',
+  PULSAR: 'pulsar',
 };
 
 export const SPECTRAL_PALETTES = {
-  gold:     { core: [1.0, 0.94, 0.76], mid: [1.0, 0.72, 0.28], glow: [1.0, 0.55, 0.16], hex: '#ffcb6b' },
-  blue:     { core: [0.92, 0.97, 1.0], mid: [0.36, 0.76, 1.0], glow: [0.16, 0.48, 1.0], hex: '#5cc8ff' },
-  amber:    { core: [1.0, 0.88, 0.70], mid: [0.98, 0.48, 0.20], glow: [0.85, 0.26, 0.08], hex: '#ff7b3b' },
-  white:    { core: [1.0, 1.0, 1.0],   mid: [0.82, 0.90, 1.0], glow: [0.55, 0.72, 1.0], hex: '#d8e8ff' },
-  crimson:  { core: [1.0, 0.80, 0.72], mid: [0.96, 0.28, 0.34], glow: [0.76, 0.10, 0.22], hex: '#f54a5c' },
-  solstice: { core: [1.0, 0.98, 0.88], mid: [0.98, 0.82, 0.42], glow: [0.32, 0.92, 0.78], hex: '#ffe394' },
-  mint:     { core: [0.88, 1.0, 0.96], mid: [0.22, 0.96, 0.78], glow: [0.08, 0.72, 0.62], hex: '#38f5c7' },
-  sapphire: { core: [0.86, 0.94, 1.0], mid: [0.30, 0.62, 1.0], glow: [0.18, 0.36, 0.92], hex: '#4d9eff' },
-  violet:   { core: [0.96, 0.88, 1.0], mid: [0.68, 0.42, 1.0], glow: [0.46, 0.18, 0.88], hex: '#ae6bff' },
+  gold:     { core: [1.0, 0.96, 0.80], mid: [1.0, 0.72, 0.24], glow: [1.0, 0.48, 0.12], hex: '#ffcb6b' },
+  blue:     { core: [0.92, 0.98, 1.0], mid: [0.30, 0.78, 1.0], glow: [0.12, 0.44, 1.0], hex: '#5cc8ff' },
+  amber:    { core: [1.0, 0.90, 0.72], mid: [1.0, 0.46, 0.16], glow: [0.88, 0.22, 0.06], hex: '#ff7b3b' },
+  white:    { core: [1.0, 1.0, 1.0],   mid: [0.82, 0.90, 1.0], glow: [0.50, 0.70, 1.0], hex: '#d8e8ff' },
+  crimson:  { core: [1.0, 0.82, 0.76], mid: [1.0, 0.24, 0.40], glow: [0.82, 0.08, 0.26], hex: '#f54a5c' },
+  solstice: { core: [1.0, 0.99, 0.90], mid: [1.0, 0.82, 0.38], glow: [0.24, 0.96, 0.80], hex: '#ffe394' },
+  mint:     { core: [0.90, 1.0, 0.96], mid: [0.18, 0.98, 0.78], glow: [0.06, 0.74, 0.62], hex: '#38f5c7' },
+  sapphire: { core: [0.88, 0.95, 1.0], mid: [0.30, 0.60, 1.0], glow: [0.18, 0.34, 0.96], hex: '#4d9eff' },
+  violet:   { core: [0.98, 0.88, 1.0], mid: [0.72, 0.36, 1.0], glow: [0.50, 0.14, 0.92], hex: '#b66bff' },
+  magenta:  { core: [1.0, 0.88, 0.98], mid: [1.0, 0.28, 0.78], glow: [0.76, 0.10, 0.66], hex: '#ff52c8' },
+  pulsar:   { core: [0.98, 0.94, 1.0], mid: [0.88, 0.34, 1.0], glow: [0.24, 0.88, 1.0], hex: '#e26bff' },
+  cyan:     { core: [0.92, 1.0, 1.0],  mid: [0.24, 0.94, 1.0], glow: [0.08, 0.62, 0.96], hex: '#42f0ff' },
 };
 
 export const WORMHOLE_COLORS = [
-  { hex: '#4cc9ff', rgb: [0.30, 0.79, 1.0] },
-  { hex: '#ff6bd6', rgb: [1.0, 0.42, 0.84] },
-  { hex: '#ffd166', rgb: [1.0, 0.82, 0.40] },
-  { hex: '#4ef5b8', rgb: [0.31, 0.96, 0.72] },
+  { hex: '#4cc9ff', rgb: [0.28, 0.82, 1.0] },
+  { hex: '#ff5cd6', rgb: [1.0, 0.36, 0.84] },
+  { hex: '#ffd166', rgb: [1.0, 0.82, 0.38] },
+  { hex: '#3ef5b8', rgb: [0.24, 0.96, 0.72] },
 ];
+
+/** Switchable psychedelic cosmic atmosphere themes */
+export const VISUAL_THEMES = {
+  hypernova: {
+    name: 'Hypernova Psychedelia',
+    bg: [0.012, 0.010, 0.032],
+    nebA: [0.09, 0.028, 0.18],   // deep ultraviolet indigo
+    nebB: [0.02, 0.13, 0.17],    // electric aurora teal
+    nebC: [0.19, 0.04, 0.14],    // hypernova magenta-rose
+    gridPos: [0.46, 0.64, 1.0],
+    gridNeg: [0.16, 1.0, 0.78],
+  },
+  solstice: {
+    name: 'Solstice Observatory',
+    bg: [0.010, 0.016, 0.034],
+    nebA: [0.022, 0.052, 0.125], // deep cosmic sapphire
+    nebB: [0.018, 0.115, 0.135], // winter solstice aurora
+    nebC: [0.14, 0.082, 0.032],  // warm golden dust
+    gridPos: [0.54, 0.72, 1.0],
+    gridNeg: [0.18, 0.98, 0.78],
+  },
+  abyss: {
+    name: 'Bioluminescent Abyss',
+    bg: [0.005, 0.018, 0.028],
+    nebA: [0.012, 0.075, 0.115], // oceanic cyan
+    nebB: [0.018, 0.165, 0.130], // bioluminescent emerald
+    nebC: [0.055, 0.035, 0.165], // abyssal violet
+    gridPos: [0.28, 0.82, 1.0],
+    gridNeg: [0.24, 1.0, 0.68],
+  },
+  cathedral: {
+    name: 'Astral Cathedral',
+    bg: [0.018, 0.010, 0.026],
+    nebA: [0.115, 0.035, 0.135], // royal amethyst
+    nebB: [0.175, 0.075, 0.055], // rose-gold solar flare
+    nebC: [0.045, 0.095, 0.165], // opal starlight
+    gridPos: [0.96, 0.68, 0.48],
+    gridNeg: [0.42, 0.94, 0.96],
+  },
+};
 
 /** 4th-order Yoshida symplectic integrator coefficients */
 const CBRT2 = Math.cbrt(2);
@@ -71,6 +117,7 @@ export const YOSHIDA = {
 };
 
 export const STORAGE_KEYS = {
-  PROGRESS: 'antigravity_solstice_progress_v1',
-  SETTINGS: 'antigravity_solstice_settings_v1',
+  PROGRESS: 'antigravity_solstice_progress_v2',
+  SETTINGS: 'antigravity_solstice_settings_v2',
+  DRIFT: 'antigravity_solstice_drift_v1',
 };
