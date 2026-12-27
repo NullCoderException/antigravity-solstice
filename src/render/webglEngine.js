@@ -1,16 +1,19 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Multi-Pass WebGL2 HDR Rendering Engine
+ * ANTIGRAVITY: SOLSTICE — Multi-Pass Psychedelic WebGL2 HDR Rendering Engine (v2.0)
  *
  * Manages:
  *  - Offscreen HDR scene FBO (RGBA16F when supported, graceful RGBA8 fallback)
- *  - Dual-scale Kawase Bloom FBO pyramid
- *  - Pass 1: Relativistic Spacetime & Gravitational Lensing background
- *  - Pass 2: Procedural Celestial Bodies, Black Holes, Repulsors, Wormholes, Prisms, Beacons
- *  - Pass 3: Glowing HDR Ribbon Trails + 4,096 GPU Particle Pool
- *  - Pass 4: ACES Filmic Composite + Dynamic Chromatic Aberration + Camera Shake
+ *  - Dual-scale Kawase Bloom FBO pyramid + Quality Scaling (Ultra / High / Balanced)
+ *  - Smooth Visual Theme interpolation across 4 cosmic atmospheres
+ *  - Up to 12 simultaneous propagating Gravitational Wave Ripples
+ *  - Audio-reactive uniforms (Bass, Mid, High, Flow Energy) piped from CelestiaAudio
+ *  - Pass 1: Relativistic Spacetime, Volumetric Aurora & Gravitational Lensing
+ *  - Pass 2: Liquid-Plasma HDR Ribbon Trails + Constellation Arcs + 6,144 GPU Particles
+ *  - Pass 3: Procedural Celestial Bodies, Gargantua Black Holes, Pulsars, Repulsors, Prisms
+ *  - Pass 4: ACES Filmic Composite + Dynamic Chromatic Aberration + Hyperspace Warp + Shake
  */
 
-import { BODY_TYPES, SPECTRAL_PALETTES, WORMHOLE_COLORS } from '../sim/constants.js';
+import { BODY_TYPES, SPECTRAL_PALETTES, WORMHOLE_COLORS, VISUAL_THEMES } from '../sim/constants.js';
 import {
   FULLSCREEN_VERT,
   SPACETIME_FRAG,
@@ -25,8 +28,9 @@ import {
   COMPOSITE_FRAG,
 } from './shaders.js';
 
-const MAX_PARTICLES = 4096;
-const MAX_TRAIL_VERTS = 24000;
+const MAX_PARTICLES = 6144;
+const MAX_TRAIL_VERTS = 32000;
+const MAX_RIPPLES = 12;
 
 export class WebGLEngine {
   constructor(canvas) {
@@ -36,7 +40,7 @@ export class WebGLEngine {
       antialias: false,
       depth: false,
       stencil: false,
-      preserveDrawingBuffer: true, // enables crisp 1-click Postcard PNG export
+      preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
     if (!gl) {
@@ -45,16 +49,42 @@ export class WebGLEngine {
     this.gl = gl;
     this.floatExt = gl.getExtension('EXT_color_buffer_float');
     this.linearFloatExt = gl.getExtension('OES_texture_float_linear');
+    this.quality = 'ultra'; // 'ultra' | 'high' | 'balanced'
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.width = 1;
     this.height = 1;
+    this._cssWidth = 1;
+    this._cssHeight = 1;
 
-    // Visual toggles & FX state
+    // Visual toggles & psychedelic FX state
     this.gridOpacity = 0.85;
-    this.contourOpacity = 0.75;
-    this.bloomStrength = 0.82;
+    this.contourOpacity = 0.78;
+    this.bloomStrength = 0.88;
+    this.psychedelia = 1.05; // 0.45 calm -> 1.05 cosmic -> 1.55 hypernova
     this.aberration = 0.0;
     this.shake = 0.0;
+    this.warpAmount = 0.0;
+    this.reducedMotion = false;
+
+    // Audio & Flow reactive state (smoothed per frame)
+    this.audioState = { bass: 0, mid: 0, high: 0, flow: 0 };
+
+    // Smoothly interpolated Visual Theme palette
+    this.themeKey = 'hypernova';
+    this._targetTheme = VISUAL_THEMES.hypernova;
+    this._curTheme = {
+      bg: [...this._targetTheme.bg],
+      nebA: [...this._targetTheme.nebA],
+      nebB: [...this._targetTheme.nebB],
+      nebC: [...this._targetTheme.nebC],
+      gridPos: [...this._targetTheme.gridPos],
+      gridNeg: [...this._targetTheme.gridNeg],
+    };
+
+    // Propagating gravitational wave ripples
+    this._ripples = [];
+    this._rippleUniforms = new Float32Array(MAX_RIPPLES * 4);
+    this._rippleColors = new Float32Array(MAX_RIPPLES * 3);
 
     // Pre-allocated uniform arrays (zero per-frame GC)
     this._bodyPosMass = new Float32Array(24 * 4);
@@ -62,10 +92,10 @@ export class WebGLEngine {
     this._windA = new Float32Array(4 * 4);
     this._windB = new Float32Array(4 * 4);
 
-    // Trail dynamic mesh buffers: 8 floats per vertex (x,y, nx,ny, hw, side, alpha, r,g,b -> 10 floats!)
+    // Trail dynamic mesh buffers (10 floats per vertex)
     this._trailData = new Float32Array(MAX_TRAIL_VERTS * 10);
 
-    // Particle pool (struct-of-arrays for cache locality & zero GC)
+    // GPU particle pool
     this._pActive = new Uint8Array(MAX_PARTICLES);
     this._pX = new Float32Array(MAX_PARTICLES);
     this._pY = new Float32Array(MAX_PARTICLES);
@@ -79,12 +109,49 @@ export class WebGLEngine {
     this._pG = new Float32Array(MAX_PARTICLES);
     this._pB = new Float32Array(MAX_PARTICLES);
     this._pCursor = 0;
-    this._particleGpuData = new Float32Array(MAX_PARTICLES * 7); // x,y, size, r,g,b,a
+    this._particleGpuData = new Float32Array(MAX_PARTICLES * 7);
 
     this._initPrograms();
     this._initGeometry();
     this._fbos = {};
     this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
+  }
+
+  setTheme(themeKey, instant = false) {
+    const t = VISUAL_THEMES[themeKey];
+    if (!t) return;
+    this.themeKey = themeKey;
+    this._targetTheme = t;
+    if (instant) {
+      for (const k of ['bg', 'nebA', 'nebB', 'nebC', 'gridPos', 'gridNeg']) {
+        this._curTheme[k] = [...t[k]];
+      }
+    }
+  }
+
+  setQuality(q) {
+    this.quality = q;
+    this.resize(this._cssWidth, this._cssHeight);
+  }
+
+  setPsychedelia(val) {
+    this.psychedelia = Math.max(0.35, Math.min(1.65, val));
+    this.bloomStrength = 0.65 + this.psychedelia * 0.24;
+  }
+
+  /** Inject a propagating gravitational wave ripple into the GLSL spacetime fabric! */
+  addSpacetimeRipple(x, y, strength = 0.85, color = [0.42, 0.92, 1.0]) {
+    if (this.reducedMotion) strength *= 0.35;
+    if (this._ripples.length >= MAX_RIPPLES) {
+      this._ripples.shift();
+    }
+    this._ripples.push({
+      x,
+      y,
+      age: 0,
+      strength,
+      color: [color[0], color[1], color[2]],
+    });
   }
 
   _compileShader(type, source) {
@@ -129,17 +196,21 @@ export class WebGLEngine {
     this.progSpace = this._linkProgram(FULLSCREEN_VERT, SPACETIME_FRAG);
     this.uSpace = this._getUniforms(this.progSpace, [
       'uResolution', 'uCamPos', 'uCamZoom', 'uTime', 'uGridOpacity', 'uContourOpacity',
-      'uBodyCount', 'uBodyPosMass', 'uBodyMeta', 'uWindCount', 'uWindA', 'uWindB',
+      'uPsychedelia', 'uAudio',
+      'uThemeBg', 'uThemeNebA', 'uThemeNebB', 'uThemeNebC', 'uThemeGridPos', 'uThemeGridNeg',
+      'uBodyCount', 'uBodyPosMass', 'uBodyMeta',
+      'uRippleCount', 'uRipples', 'uRippleColors',
+      'uWindCount', 'uWindA', 'uWindB',
     ]);
 
     this.progBody = this._linkProgram(BODY_VERT, BODY_FRAG);
     this.uBody = this._getUniforms(this.progBody, [
       'uResolution', 'uCamPos', 'uCamZoom', 'uCenter', 'uQuadRadius',
-      'uKind', 'uTime', 'uBodyRadiusRatio', 'uColorCore', 'uColorMid', 'uColorGlow', 'uParams',
+      'uKind', 'uTime', 'uBodyRadiusRatio', 'uColorCore', 'uColorMid', 'uColorGlow', 'uParams', 'uAudio',
     ]);
 
     this.progTrail = this._linkProgram(TRAIL_VERT, TRAIL_FRAG);
-    this.uTrail = this._getUniforms(this.progTrail, ['uResolution', 'uCamPos', 'uCamZoom']);
+    this.uTrail = this._getUniforms(this.progTrail, ['uResolution', 'uCamPos', 'uCamZoom', 'uTime']);
 
     this.progParticle = this._linkProgram(PARTICLE_VERT, PARTICLE_FRAG);
     this.uParticle = this._getUniforms(this.progParticle, ['uResolution', 'uCamPos', 'uCamZoom', 'uDpr']);
@@ -152,7 +223,7 @@ export class WebGLEngine {
 
     this.progComposite = this._linkProgram(FULLSCREEN_VERT, COMPOSITE_FRAG);
     this.uComposite = this._getUniforms(this.progComposite, [
-      'uScene', 'uBloom1', 'uBloom2', 'uBloomStrength', 'uAberration', 'uTime',
+      'uScene', 'uBloom1', 'uBloom2', 'uBloomStrength', 'uAberration', 'uWarp', 'uTime',
     ]);
   }
 
@@ -209,7 +280,6 @@ export class WebGLEngine {
 
     const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
     if (status !== gl.FRAMEBUFFER_COMPLETE && useHalfFloat) {
-      // Fallback safely to RGBA8 if RGBA16F attachment isn't supported on this driver
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -230,9 +300,12 @@ export class WebGLEngine {
   }
 
   resize(cssWidth, cssHeight) {
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.width = Math.max(2, Math.floor(cssWidth * this.dpr));
-    this.height = Math.max(2, Math.floor(cssHeight * this.dpr));
+    this._cssWidth = Math.max(1, cssWidth);
+    this._cssHeight = Math.max(1, cssHeight);
+    const maxDpr = this.quality === 'ultra' ? 2.0 : (this.quality === 'high' ? 1.5 : 1.0);
+    this.dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    this.width = Math.max(2, Math.floor(this._cssWidth * this.dpr));
+    this.height = Math.max(2, Math.floor(this._cssHeight * this.dpr));
     this.canvas.width = this.width;
     this.canvas.height = this.height;
 
@@ -264,7 +337,8 @@ export class WebGLEngine {
       color = [1.0, 0.86, 0.52],
     } = opts;
 
-    for (let i = 0; i < count; i++) {
+    const scaledCount = this.quality === 'balanced' ? Math.max(2, Math.round(count * 0.6)) : count;
+    for (let i = 0; i < scaledCount; i++) {
       const idx = this._pCursor;
       this._pCursor = (this._pCursor + 1) % MAX_PARTICLES;
 
@@ -279,7 +353,7 @@ export class WebGLEngine {
       this._pLife[idx] = lifeMin + Math.random() * (lifeMax - lifeMin);
       this._pSize[idx] = sizeMin + Math.random() * (sizeMax - sizeMin);
       this._pDrag[idx] = drag;
-      const jitter = 0.85 + Math.random() * 0.3;
+      const jitter = 0.84 + Math.random() * 0.32;
       this._pR[idx] = color[0] * jitter;
       this._pG[idx] = color[1] * jitter;
       this._pB[idx] = color[2] * jitter;
@@ -287,18 +361,59 @@ export class WebGLEngine {
   }
 
   triggerPulse(aberrationAmt = 0.008, shakeAmt = 5.0) {
+    if (this.reducedMotion) {
+      aberrationAmt *= 0.25;
+      shakeAmt = 0;
+    }
     this.aberration = Math.max(this.aberration, aberrationAmt);
     this.shake = Math.max(this.shake, shakeAmt);
   }
 
-  clearParticles() {
-    this._pActive.fill(0);
+  triggerHyperspaceWarp(amount = 1.0) {
+    this.warpAmount = Math.max(this.warpAmount, this.reducedMotion ? amount * 0.25 : amount);
   }
 
-  updateParticles(dt) {
-    this.aberration = Math.max(0, this.aberration - dt * 0.022);
-    this.shake = Math.max(0, this.shake - dt * 18.0);
+  clearParticles() {
+    this._pActive.fill(0);
+    this._ripples.length = 0;
+  }
 
+  updateParticles(dt, audioMetrics = null, flowEnergy = 0) {
+    this.aberration = Math.max(0, this.aberration - dt * 0.022);
+    this.shake = Math.max(0, this.shake - dt * 19.0);
+    this.warpAmount = Math.max(0, this.warpAmount - dt * 2.5);
+
+    // Smoothly interpolate theme colors
+    const tLerp = Math.min(1, dt * 2.8);
+    for (const k of ['bg', 'nebA', 'nebB', 'nebC', 'gridPos', 'gridNeg']) {
+      const cur = this._curTheme[k];
+      const tgt = this._targetTheme[k];
+      cur[0] += (tgt[0] - cur[0]) * tLerp;
+      cur[1] += (tgt[1] - cur[1]) * tLerp;
+      cur[2] += (tgt[2] - cur[2]) * tLerp;
+    }
+
+    // Smooth audio & flow state
+    const aLerp = Math.min(1, dt * 12.0);
+    const targetBass = audioMetrics ? audioMetrics.bass : 0;
+    const targetMid = audioMetrics ? audioMetrics.mid : 0;
+    const targetHigh = audioMetrics ? audioMetrics.high : 0;
+    this.audioState.bass += (targetBass - this.audioState.bass) * aLerp;
+    this.audioState.mid += (targetMid - this.audioState.mid) * aLerp;
+    this.audioState.high += (targetHigh - this.audioState.high) * aLerp;
+    this.audioState.flow += (flowEnergy - this.audioState.flow) * Math.min(1, dt * 4.5);
+
+    // Advance gravitational wave ripples
+    for (let i = this._ripples.length - 1; i >= 0; i--) {
+      const rp = this._ripples[i];
+      rp.age += dt;
+      rp.strength *= Math.pow(0.28, dt);
+      if (rp.age > 2.4 || rp.strength < 0.01) {
+        this._ripples.splice(i, 1);
+      }
+    }
+
+    // Advance GPU particles
     for (let i = 0; i < MAX_PARTICLES; i++) {
       if (!this._pActive[i]) continue;
       this._pAge[i] += dt;
@@ -345,19 +460,17 @@ export class WebGLEngine {
 
           const t0 = (runStart + i) / Math.max(1, n - 1);
           const t1 = (runStart + i + 1) / Math.max(1, n - 1);
-          const hw0 = baseHalfWidth * (0.25 + 0.75 * t0);
-          const hw1 = baseHalfWidth * (0.25 + 0.75 * t1);
-          const a0 = Math.pow(t0, 1.35);
-          const a1 = Math.pow(t1, 1.35);
+          const hw0 = baseHalfWidth * (0.28 + 0.72 * t0);
+          const hw1 = baseHalfWidth * (0.28 + 0.72 * t1);
+          const a0 = Math.pow(t0, 1.25);
+          const a1 = Math.pow(t1, 1.25);
 
           const c0 = colorFn(p0, t0);
           const c1 = colorFn(p1, t1);
 
-          // Triangle 1: (p0,-1), (p0,+1), (p1,-1)
           v = this._writeTrailVert(out, v, p0.x, p0.y, nx, ny, hw0, -1, a0, c0);
           v = this._writeTrailVert(out, v, p0.x, p0.y, nx, ny, hw0,  1, a0, c0);
           v = this._writeTrailVert(out, v, p1.x, p1.y, nx, ny, hw1, -1, a1, c1);
-          // Triangle 2: (p0,+1), (p1,+1), (p1,-1)
           v = this._writeTrailVert(out, v, p0.x, p0.y, nx, ny, hw0,  1, a0, c0);
           v = this._writeTrailVert(out, v, p1.x, p1.y, nx, ny, hw1,  1, a1, c1);
           v = this._writeTrailVert(out, v, p1.x, p1.y, nx, ny, hw1, -1, a1, c1);
@@ -393,8 +506,9 @@ export class WebGLEngine {
     const camZoom = camera.zoom * this.dpr;
     const resW = this.width;
     const resH = this.height;
+    const a = this.audioState;
 
-    // ─── PASS 1: Render Scene to HDR Offscreen FBO ──────────────────────────
+    // ─── PASS 1: Spacetime Fabric, Aurora Nebula, Ripples & Lensing ─────────
     gl.bindFramebuffer(gl.FRAMEBUFFER, this._fbos.scene.fbo);
     gl.viewport(0, 0, resW, resH);
     gl.disable(gl.BLEND);
@@ -406,16 +520,26 @@ export class WebGLEngine {
     gl.uniform1f(this.uSpace.uTime, time);
     gl.uniform1f(this.uSpace.uGridOpacity, this.gridOpacity);
     gl.uniform1f(this.uSpace.uContourOpacity, this.contourOpacity);
+    gl.uniform1f(this.uSpace.uPsychedelia, this.psychedelia);
+    gl.uniform4f(this.uSpace.uAudio, a.bass, a.mid, a.high, a.flow);
 
-    // Populate massive bodies for lensing & spacetime grid
+    gl.uniform3fv(this.uSpace.uThemeBg, this._curTheme.bg);
+    gl.uniform3fv(this.uSpace.uThemeNebA, this._curTheme.nebA);
+    gl.uniform3fv(this.uSpace.uThemeNebB, this._curTheme.nebB);
+    gl.uniform3fv(this.uSpace.uThemeNebC, this._curTheme.nebC);
+    gl.uniform3fv(this.uSpace.uThemeGridPos, this._curTheme.gridPos);
+    gl.uniform3fv(this.uSpace.uThemeGridNeg, this._curTheme.gridNeg);
+
+    // Populate massive bodies (using live currentMass so Harmonic Pulsars breathe!)
     let bCount = 0;
     for (let i = 0; i < world.bodies.length && bCount < 24; i++) {
       const b = world.bodies[i];
-      if (b.mass === 0) continue;
+      const effM = b.currentMass ?? b.mass;
+      if (effM === 0) continue;
       const o = bCount * 4;
       this._bodyPosMass[o] = b.x;
       this._bodyPosMass[o + 1] = b.y;
-      this._bodyPosMass[o + 2] = b.mass;
+      this._bodyPosMass[o + 2] = effM;
       this._bodyPosMass[o + 3] = b.radius;
 
       let typeCode = 0;
@@ -423,6 +547,7 @@ export class WebGLEngine {
       else if (b.type === BODY_TYPES.REPULSOR) typeCode = 2;
       else if (b.type === BODY_TYPES.WELL) typeCode = 3;
       else if (b.type === BODY_TYPES.PLANET) typeCode = 4;
+      else if (b.type === BODY_TYPES.PULSAR) typeCode = 5;
       this._bodyMeta[o] = typeCode;
       this._bodyMeta[o + 1] = b.softening;
       bCount++;
@@ -430,6 +555,24 @@ export class WebGLEngine {
     gl.uniform1i(this.uSpace.uBodyCount, bCount);
     gl.uniform4fv(this.uSpace.uBodyPosMass, this._bodyPosMass);
     gl.uniform4fv(this.uSpace.uBodyMeta, this._bodyMeta);
+
+    // Populate gravitational wave ripples
+    const rCount = Math.min(this._ripples.length, MAX_RIPPLES);
+    for (let i = 0; i < rCount; i++) {
+      const rp = this._ripples[i];
+      const o4 = i * 4;
+      this._rippleUniforms[o4] = rp.x;
+      this._rippleUniforms[o4 + 1] = rp.y;
+      this._rippleUniforms[o4 + 2] = rp.age;
+      this._rippleUniforms[o4 + 3] = rp.strength;
+      const o3 = i * 3;
+      this._rippleColors[o3] = rp.color[0];
+      this._rippleColors[o3 + 1] = rp.color[1];
+      this._rippleColors[o3 + 2] = rp.color[2];
+    }
+    gl.uniform1i(this.uSpace.uRippleCount, rCount);
+    gl.uniform4fv(this.uSpace.uRipples, this._rippleUniforms);
+    gl.uniform3fv(this.uSpace.uRippleColors, this._rippleColors);
 
     // Populate solar wind zones
     const wCount = Math.min(world.winds.length, 4);
@@ -450,48 +593,71 @@ export class WebGLEngine {
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // ─── PASS 2: HDR Trails (Orbiting Bodies + Active Probes) ───────────────
+    // ─── PASS 2: Liquid-Plasma HDR Ribbons & Constellation Arcs ─────────────
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE); // Additive HDR glow for light trails
+    gl.blendFunc(gl.ONE, gl.ONE);
 
     let trailVerts = 0;
 
-    // Subtle orbit trails for dynamic bodies
+    // Orbit trails for dynamic bodies
     for (const b of world.bodies) {
       if (!b.dynamic || b.trail.length < 2) continue;
       const pal = SPECTRAL_PALETTES[b.spectral] || SPECTRAL_PALETTES.gold;
       trailVerts = this._appendRibbon(
         b.trail,
-        Math.max(3.5, b.radius * 0.24),
-        (_pt, t) => [pal.mid[0] * 0.45 * t, pal.mid[1] * 0.45 * t, pal.mid[2] * 0.45 * t],
+        Math.max(4.0, b.radius * 0.28),
+        (_pt, t) => [pal.mid[0] * 0.58 * t, pal.mid[1] * 0.58 * t, pal.mid[2] * 0.58 * t],
         MAX_TRAIL_VERTS,
         trailVerts
       );
     }
 
-    // Active probe ribbons (velocity + antigravity + prism chromatic color mapping!)
+    // Active probe plasma ribbons (vivid psychedelic velocity + antigrav + prism color!)
     for (const p of world.probes) {
       if (p.trail.length < 2) continue;
       const hue = p.hueShift || 0;
-      const fade = p.alive ? 1.0 : 0.45;
+      const fade = p.alive ? 1.0 : 0.42;
       trailVerts = this._appendRibbon(
         p.trail,
-        8.5,
+        9.8,
         (pt) => {
-          const speedNorm = Math.min(1, Math.max(0, ((pt.speed || 220) - 160) / 340));
+          const speedNorm = Math.min(1, Math.max(0, ((pt.speed || 220) - 150) / 340));
           const anti = pt.antigrav || 0;
-          // Gold -> Sapphire/Cyan at high speed -> Mint-Emerald in Antigravity field
-          let r = 1.0 - speedNorm * 0.52 + hue * 0.65;
-          let g = 0.84 + speedNorm * 0.14 - Math.abs(hue) * 0.12;
-          let b = 0.44 + speedNorm * 0.56 - hue * 0.45;
-          r = r * (1 - anti * 0.65) + 0.22 * anti;
-          g = g * (1 - anti * 0.1) + 0.98 * anti;
-          b = b * (1 - anti * 0.15) + 0.82 * anti;
-          return [Math.max(0.1, r) * 1.15 * fade, Math.max(0.1, g) * 1.15 * fade, Math.max(0.1, b) * 1.15 * fade];
+          // Rich saturated golden-amber -> electric cyan/violet -> luminous emerald in antigravity
+          let r = 1.15 - speedNorm * 0.72 + hue * 1.15;
+          let g = 0.76 + speedNorm * 0.22 - Math.abs(hue) * 0.30;
+          let b = 0.28 + speedNorm * 0.92 + Math.abs(hue) * 0.65;
+          r = r * (1 - anti * 0.72) + 0.14 * anti;
+          g = g * (1 - anti * 0.12) + 1.12 * anti;
+          b = b * (1 - anti * 0.12) + 0.88 * anti;
+          const boost = (1.18 + 0.28 * a.flow) * fade;
+          return [Math.max(0.08, r) * boost, Math.max(0.08, g) * boost, Math.max(0.12, b) * boost];
         },
         MAX_TRAIL_VERTS,
         trailVerts
       );
+    }
+
+    // Glowing symmetric HDR Phase Mirror crystal beams!
+    for (const m of (world.mirrors || [])) {
+      if (trailVerts + 6 > MAX_TRAIL_VERTS) break;
+      const perpX = -Math.sin(m.angle) * m.halfWidth;
+      const perpY = Math.cos(m.angle) * m.halfWidth;
+      const nx = Math.cos(m.angle);
+      const ny = Math.sin(m.angle);
+      const x0 = m.x - perpX, y0 = m.y - perpY;
+      const x1 = m.x + perpX, y1 = m.y + perpY;
+      const f = 0.85 + m.flashTime * 1.8;
+      const hw = 5.8 + m.flashTime * 5.2;
+      const cA = [0.46 * f, 0.88 * f, 1.15 * f];
+      const cB = [1.05 * f, 0.56 * f, 1.18 * f];
+      const out = this._trailData;
+      trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw, -1, 0.92, cA);
+      trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw,  1, 0.92, cA);
+      trailVerts = this._writeTrailVert(out, trailVerts, x1, y1, nx, ny, hw, -1, 0.92, cB);
+      trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw,  1, 0.92, cA);
+      trailVerts = this._writeTrailVert(out, trailVerts, x1, y1, nx, ny, hw,  1, 0.92, cB);
+      trailVerts = this._writeTrailVert(out, trailVerts, x1, y1, nx, ny, hw, -1, 0.92, cB);
     }
 
     if (trailVerts > 0) {
@@ -499,24 +665,23 @@ export class WebGLEngine {
       gl.uniform2f(this.uTrail.uResolution, resW, resH);
       gl.uniform2f(this.uTrail.uCamPos, camX, camY);
       gl.uniform1f(this.uTrail.uCamZoom, camZoom);
+      gl.uniform1f(this.uTrail.uTime, time);
       gl.bindVertexArray(this.trailVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.trailVbo);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, this._trailData.subarray(0, trailVerts * 10));
       gl.drawArrays(gl.TRIANGLES, 0, trailVerts);
     }
 
-    // ─── PASS 3: Procedural Celestial Bodies, Relays & Beacons ──────────────
+    // ─── PASS 3: Procedural Celestial Bodies, Black Holes, Pulsars & Relays ─
     gl.useProgram(this.progBody);
     gl.uniform2f(this.uBody.uResolution, resW, resH);
     gl.uniform2f(this.uBody.uCamPos, camX, camY);
     gl.uniform1f(this.uBody.uCamZoom, camZoom);
     gl.uniform1f(this.uBody.uTime, time);
+    gl.uniform4f(this.uBody.uAudio, a.bass, a.mid, a.high, a.flow);
     gl.bindVertexArray(this.emptyVao);
 
-    // Find primary light source for planet shading
-    const primaryStar = world.bodies.find(b => b.type === BODY_TYPES.STAR) || { x: 0, y: 0 };
-
-    // Draw bodies (standard alpha blend so black holes & planets cleanly occlude background!)
+    const primaryStar = world.bodies.find(b => b.type === BODY_TYPES.STAR || b.type === BODY_TYPES.PULSAR) || { x: -250, y: -250 };
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
     for (let i = 0; i < world.bodies.length; i++) {
@@ -525,14 +690,19 @@ export class WebGLEngine {
       let kind = 0;
       let quadMult = 3.2;
       let p1 = b.spin || 0.5;
-      let lightAng = Math.atan2(primaryStar.y - b.y, primaryStar.x - b.x);
+      const lightAng = Math.atan2(primaryStar.y - b.y, primaryStar.x - b.x);
 
-      if (b.type === BODY_TYPES.STAR) { kind = 0; quadMult = 3.4; }
-      else if (b.type === BODY_TYPES.BLACK_HOLE) { kind = 1; quadMult = 3.9; p1 = b.spin || 1.3; }
-      else if (b.type === BODY_TYPES.REPULSOR) { kind = 2; quadMult = 3.6; p1 = Math.abs(b.mass) / 2.2; }
-      else if (b.type === BODY_TYPES.WELL) { kind = 3; quadMult = 3.5; p1 = Math.abs(b.mass) / 2.2; }
-      else if (b.type === BODY_TYPES.PLANET) { kind = 4; quadMult = 1.65; }
-      else if (b.type === BODY_TYPES.ASTEROID) { kind = 5; quadMult = 1.45; }
+      if (b.type === BODY_TYPES.STAR) { kind = 0; quadMult = 3.5; }
+      else if (b.type === BODY_TYPES.BLACK_HOLE) { kind = 1; quadMult = 4.3; p1 = b.spin || 1.3; }
+      else if (b.type === BODY_TYPES.REPULSOR) { kind = 2; quadMult = 3.8; p1 = Math.abs(b.mass) / 2.2; }
+      else if (b.type === BODY_TYPES.WELL) { kind = 3; quadMult = 3.6; p1 = Math.abs(b.mass) / 2.2; }
+      else if (b.type === BODY_TYPES.PLANET) { kind = 4; quadMult = 1.7; }
+      else if (b.type === BODY_TYPES.ASTEROID) { kind = 5; quadMult = 1.48; }
+      else if (b.type === BODY_TYPES.PULSAR) {
+        kind = 11;
+        quadMult = 4.4;
+        p1 = Math.abs((b.currentMass ?? b.mass) / Math.max(0.2, Math.abs(b.mass)));
+      }
 
       const quadR = b.radius * quadMult;
       gl.uniform2f(this.uBody.uCenter, b.x, b.y);
@@ -550,14 +720,14 @@ export class WebGLEngine {
     for (let i = 0; i < world.wormholes.length; i++) {
       const wh = world.wormholes[i];
       const wc = WORMHOLE_COLORS[wh.colorIndex % WORMHOLE_COLORS.length].rgb;
-      const quadR = wh.radius * 2.5;
+      const quadR = wh.radius * 2.6;
       gl.uniform2f(this.uBody.uCenter, wh.x, wh.y);
       gl.uniform1f(this.uBody.uQuadRadius, quadR);
       gl.uniform1i(this.uBody.uKind, 6);
       gl.uniform1f(this.uBody.uBodyRadiusRatio, wh.radius / quadR);
       gl.uniform3f(this.uBody.uColorCore, 0.96, 0.98, 1.0);
       gl.uniform3fv(this.uBody.uColorMid, wc);
-      gl.uniform3f(this.uBody.uColorGlow, wc[0] * 0.7, wc[1] * 0.7, wc[2] * 0.9);
+      gl.uniform3f(this.uBody.uColorGlow, wc[0] * 0.72, wc[1] * 0.72, wc[2] * 0.95);
       gl.uniform4f(this.uBody.uParams, 0, wh.flashTime, i * 2.1, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
@@ -565,75 +735,73 @@ export class WebGLEngine {
     // Crystal Splitters
     for (let i = 0; i < world.splitters.length; i++) {
       const sp = world.splitters[i];
-      const quadR = sp.radius * 2.6;
+      const quadR = sp.radius * 2.9;
       gl.uniform2f(this.uBody.uCenter, sp.x, sp.y);
       gl.uniform1f(this.uBody.uQuadRadius, quadR);
       gl.uniform1i(this.uBody.uKind, 7);
       gl.uniform1f(this.uBody.uBodyRadiusRatio, sp.radius / quadR);
       gl.uniform3f(this.uBody.uColorCore, 1.0, 1.0, 1.0);
-      gl.uniform3f(this.uBody.uColorMid, 0.68, 0.90, 1.0);
-      gl.uniform3f(this.uBody.uColorGlow, 0.45, 0.75, 1.0);
+      gl.uniform3f(this.uBody.uColorMid, 0.68, 0.92, 1.0);
+      gl.uniform3f(this.uBody.uColorGlow, 0.55, 0.75, 1.0);
       gl.uniform4f(this.uBody.uParams, 0, sp.flashTime, i * 1.9, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
-    // Solstice Beacons (additive glow boost when ignited!)
+    // Additive Beacons, Motes, Emitters & Probes
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     for (let i = 0; i < world.beacons.length; i++) {
       const bc = world.beacons[i];
-      const quadR = bc.radius * (bc.ignited ? 4.4 : 2.9);
+      const quadR = bc.radius * (bc.ignited ? 4.8 : 3.0);
       gl.uniform2f(this.uBody.uCenter, bc.x, bc.y);
       gl.uniform1f(this.uBody.uQuadRadius, quadR);
       gl.uniform1i(this.uBody.uKind, 8);
       gl.uniform1f(this.uBody.uBodyRadiusRatio, bc.radius / quadR);
-      gl.uniform3f(this.uBody.uColorCore, 1.0, 0.98, 0.88);
+      gl.uniform3f(this.uBody.uColorCore, 1.0, 0.99, 0.88);
       gl.uniform3f(this.uBody.uColorMid, 1.0, 0.82, 0.36);
-      gl.uniform3f(this.uBody.uColorGlow, 1.0, 0.58, 0.22);
+      gl.uniform3f(this.uBody.uColorGlow, 1.0, 0.56, 0.22);
       gl.uniform4f(this.uBody.uParams, bc.ignited ? 1.0 : 0.0, 0, bc.pulsePhase, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
-    // Stardust Motes
     for (let i = 0; i < world.motes.length; i++) {
       const m = world.motes[i];
       if (m.collected) continue;
-      const quadR = m.radius * 2.15;
+      const quadR = m.radius * 2.35;
       gl.uniform2f(this.uBody.uCenter, m.x, m.y);
       gl.uniform1f(this.uBody.uQuadRadius, quadR);
       gl.uniform1i(this.uBody.uKind, 9);
       gl.uniform1f(this.uBody.uBodyRadiusRatio, m.radius / quadR);
-      gl.uniform3f(this.uBody.uColorCore, 1.0, 0.98, 0.90);
-      gl.uniform3f(this.uBody.uColorMid, 0.45, 0.95, 1.0);
-      gl.uniform3f(this.uBody.uColorGlow, 0.20, 0.65, 1.0);
+      gl.uniform3f(this.uBody.uColorCore, 1.0, 0.98, 0.92);
+      gl.uniform3f(this.uBody.uColorMid, 0.42, 0.96, 1.0);
+      gl.uniform3f(this.uBody.uColorGlow, 0.22, 0.65, 1.0);
       gl.uniform4f(this.uBody.uParams, 0, 0, m.phase, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
-    // Emitters & Active Probe Heads
     for (let i = 0; i < world.emitters.length; i++) {
       const em = world.emitters[i];
-      const quadR = 46;
+      const quadR = 48;
       gl.uniform2f(this.uBody.uCenter, em.x, em.y);
       gl.uniform1f(this.uBody.uQuadRadius, quadR);
       gl.uniform1i(this.uBody.uKind, 10);
       gl.uniform1f(this.uBody.uBodyRadiusRatio, 15 / quadR);
-      gl.uniform3f(this.uBody.uColorCore, 1.0, 0.96, 0.85);
-      gl.uniform3f(this.uBody.uColorMid, 1.0, 0.80, 0.38);
-      gl.uniform3f(this.uBody.uColorGlow, 0.35, 0.78, 1.0);
+      gl.uniform3f(this.uBody.uColorCore, 1.0, 0.97, 0.86);
+      gl.uniform3f(this.uBody.uColorMid, 1.0, 0.80, 0.36);
+      gl.uniform3f(this.uBody.uColorGlow, 0.32, 0.80, 1.0);
       gl.uniform4f(this.uBody.uParams, 0, 0, i, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
     for (const p of world.probes) {
       if (!p.alive) continue;
-      const quadR = 32;
+      const quadR = 36;
       gl.uniform2f(this.uBody.uCenter, p.x, p.y);
       gl.uniform1f(this.uBody.uQuadRadius, quadR);
       gl.uniform1i(this.uBody.uKind, 9);
-      gl.uniform1f(this.uBody.uBodyRadiusRatio, 10 / quadR);
+      gl.uniform1f(this.uBody.uBodyRadiusRatio, 11 / quadR);
       gl.uniform3f(this.uBody.uColorCore, 1.0, 1.0, 1.0);
-      gl.uniform3f(this.uBody.uColorMid, 1.0, 0.88, 0.56);
-      gl.uniform3f(this.uBody.uColorGlow, 0.42, 0.88, 1.0);
+      gl.uniform3f(this.uBody.uColorMid, 1.0, 0.86, 0.48);
+      gl.uniform3f(this.uBody.uColorGlow, 0.38, 0.92, 1.0);
       gl.uniform4f(this.uBody.uParams, 0, 0, p.id * 0.7, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
@@ -647,7 +815,7 @@ export class WebGLEngine {
       const o = pCount * 7;
       pOut[o] = this._pX[i];
       pOut[o + 1] = this._pY[i];
-      pOut[o + 2] = this._pSize[i] * (0.4 + 0.6 * lifeRatio);
+      pOut[o + 2] = this._pSize[i] * (0.42 + 0.58 * lifeRatio);
       pOut[o + 3] = this._pR[i];
       pOut[o + 4] = this._pG[i];
       pOut[o + 5] = this._pB[i];
@@ -668,11 +836,10 @@ export class WebGLEngine {
       gl.drawArrays(gl.POINTS, 0, pCount);
     }
 
-    // ─── PASS 4: Multi-Scale HDR Bloom + ACES Filmic Composite ──────────────
+    // ─── PASS 4: Multi-Scale HDR Bloom + Vibrance ACES Composite ────────────
     gl.disable(gl.BLEND);
     gl.bindVertexArray(this.emptyVao);
 
-    // 4A. Bright pass -> bloomA (1/2 res)
     const bA = this._fbos.bloomA;
     const bB = this._fbos.bloomB;
     const bC = this._fbos.bloomC;
@@ -684,20 +851,15 @@ export class WebGLEngine {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this._fbos.scene.tex);
     gl.uniform1i(this.uBright.uScene, 0);
-    gl.uniform1f(this.uBright.uThreshold, 0.62);
+    gl.uniform1f(this.uBright.uThreshold, 0.56);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    // 4B. Kawase blur pass 1: bloomA -> bloomB (1/2 res)
     gl.useProgram(this.progBlur);
-    this._runBlurPass(bA, bB, 1.35);
-    // Downsample blur: bloomB -> bloomC (1/4 res)
-    this._runBlurPass(bB, bC, 1.85);
-    // Wide bloom pass: bloomC -> bloomD (1/4 res)
-    this._runBlurPass(bC, bD, 2.75);
-    // Final wide refine: bloomD -> bloomC (1/4 res)
-    this._runBlurPass(bD, bC, 3.4);
+    this._runBlurPass(bA, bB, 1.40);
+    this._runBlurPass(bB, bC, 1.95);
+    this._runBlurPass(bC, bD, 2.85);
+    this._runBlurPass(bD, bC, 3.60);
 
-    // 4C. Final ACES Filmic composite to screen
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, resW, resH);
     gl.useProgram(this.progComposite);
@@ -713,8 +875,10 @@ export class WebGLEngine {
     gl.bindTexture(gl.TEXTURE_2D, bC.tex);
     gl.uniform1i(this.uComposite.uBloom2, 2);
 
-    gl.uniform1f(this.uComposite.uBloomStrength, this.bloomStrength);
-    gl.uniform1f(this.uComposite.uAberration, this.aberration);
+    const liveBloom = this.bloomStrength * (1.0 + a.bass * 0.18 + a.flow * 0.16);
+    gl.uniform1f(this.uComposite.uBloomStrength, liveBloom);
+    gl.uniform1f(this.uComposite.uAberration, this.aberration + a.flow * 0.0012 * this.psychedelia);
+    gl.uniform1f(this.uComposite.uWarp, this.warpAmount);
     gl.uniform1f(this.uComposite.uTime, time);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
