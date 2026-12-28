@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """
-ANTIGRAVITY: SOLSTICE — Automated Physics, Solver & Visual QA Runner
-Serves the app locally and uses headless Google Chrome to:
-  1. Run the deterministic physics invariant & 12-level campaign solver (tests/solver.html)
-  2. Render real WebGL2 screenshots of key game states for visual inspection
+ANTIGRAVITY: SOLSTICE v2.3 — Automated Physics, 18-Level Solver & WebGL2 Visual QA Runner
 """
 
 import http.server
@@ -14,7 +11,6 @@ import socketserver
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,11 +41,11 @@ def run_solver(port):
         "--headless=new",
         "--disable-gpu-sandbox",
         "--no-first-run",
-        "--virtual-time-budget=25000",
+        "--virtual-time-budget=35000",
         "--dump-dom",
         url,
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
     if res.returncode != 0:
         print("Chrome solver failed:", res.stderr[:1200], file=sys.stderr)
         sys.exit(1)
@@ -71,10 +67,13 @@ def capture_screenshots(port):
     shots = [
         ("01_title.png", f"http://127.0.0.1:{port}/index.html"),
         ("02_sol01.png", f"http://127.0.0.1:{port}/index.html?qa=level:0"),
-        ("03_sol02_antigrav.png", f"http://127.0.0.1:{port}/index.html?qa=level:1"),
-        ("04_sol04_blackhole.png", f"http://127.0.0.1:{port}/index.html?qa=level:3"),
-        ("05_sol12_crown.png", f"http://127.0.0.1:{port}/index.html?qa=level:11"),
-        ("06_sandbox_binary_bh.png", f"http://127.0.0.1:{port}/index.html?qa=preset:2"),
+        ("03_sol04_blackhole.png", f"http://127.0.0.1:{port}/index.html?qa=level:3"),
+        ("04_sol13_mirror.png", f"http://127.0.0.1:{port}/index.html?qa=level:12"),
+        ("05_sol14_pulsar.png", f"http://127.0.0.1:{port}/index.html?qa=level:13"),
+        ("06_sol18_transcendence.png", f"http://127.0.0.1:{port}/index.html?qa=level:17"),
+        ("07_sandbox_binary_bh.png", f"http://127.0.0.1:{port}/index.html?qa=preset:2"),
+        ("08_sandbox_mirror_kaleido.png", f"http://127.0.0.1:{port}/index.html?qa=preset:3"),
+        ("09_cosmic_drift.png", f"http://127.0.0.1:{port}/index.html?qa=drift:1"),
     ]
     for name, url in shots:
         out_path = OUT_DIR / name
@@ -90,7 +89,7 @@ def capture_screenshots(port):
             f"--screenshot={out_path}",
             url,
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=35)
         ok = out_path.exists() and out_path.stat().st_size > 10000
         print(f"Screenshot {name}: {'OK' if ok else 'FAIL'} ({out_path.stat().st_size if out_path.exists() else 0} bytes)")
         if not ok:
@@ -103,9 +102,10 @@ def main():
     try:
         if mode in ("solver", "all"):
             data = run_solver(port)
+            total = len(data["levels"])
             unsolved = [l["code"] for l in data["levels"] if not l["solvable"]]
             trivial = [l["code"] for l in data["levels"] if l["defaultWins"]]
-            print(f"\nSUMMARY: solvable={12 - len(unsolved)}/12, unsolved={unsolved}, trivialDefault={trivial}")
+            print(f"\nSUMMARY: solvable={total - len(unsolved)}/{total}, unsolved={unsolved}, trivialDefault={trivial}")
             print(f"INVARIANTS: {data['invariants']}")
         if mode in ("shots", "all"):
             capture_screenshots(port)

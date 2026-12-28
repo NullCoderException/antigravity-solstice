@@ -1,15 +1,31 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Symplectic N-Body & Orbital Ballistics Engine
+ * ANTIGRAVITY: SOLSTICE — Symplectic N-Body & Orbital Ballistics Engine (v2.2)
  *
- * Uses 4th-order Yoshida symplectic integration for both moving celestial bodies
- * and light-probes, ensuring rock-solid energy conservation, exact deterministic
- * trajectory prediction (even across live orbiting binaries & 3-body systems),
- * wormholes, crystal splitters, harmonic gates, solar wind, and antigravity wells.
+ * Uses 4th-order Yoshida symplectic integration for moving celestial bodies
+ * and light-probes, guaranteeing ultra-tight energy conservation and exact
+ * deterministic lockstep trajectory prediction across:
+ *  - Positive gravity stars, black holes (with photon-sphere boost), planets & wells
+ *  - Negative-mass Antigravity Repulsors
+ *  - Breathing Harmonic Pulsars (oscillating gravitational mass)
+ *  - Specular Phase Mirrors (curved geodesic reflections with rainbow caustics)
+ *  - Einstein-Rosen Wormholes, Crystal Splitters, Harmonic Gates & Solar Wind
+ *  - Live Flow Resonance combo tracking & Constellation Memory links
  */
 
 import { PHYSICS, BODY_TYPES, YOSHIDA } from './constants.js';
 
 let _nextProbeId = 1;
+
+/** Instantaneous gravitational mass (handles rhythmic Harmonic Pulsars cleanly) */
+export function getEffectiveMass(body, simTime = 0) {
+  if (body.type === BODY_TYPES.PULSAR) {
+    const amp = body.pulseAmp ?? 0.6;
+    const freq = body.pulseFreq ?? 2.2;
+    const phase = body.pulsePhase ?? 0;
+    return body.mass * (1 + amp * Math.sin(simTime * freq + phase));
+  }
+  return body.mass;
+}
 
 /** Deep-clone a simulation configuration into live mutable world state */
 export function createWorldFromConfig(config) {
@@ -25,8 +41,9 @@ export function createWorldFromConfig(config) {
     initVx: b.vx ?? 0,
     initVy: b.vy ?? 0,
     mass: b.mass ?? 1.5,
-    minMass: b.minMass ?? (b.type === BODY_TYPES.REPULSOR ? -4.5 : 0.4),
-    maxMass: b.maxMass ?? (b.type === BODY_TYPES.REPULSOR ? -0.4 : 4.5),
+    currentMass: b.mass ?? 1.5,
+    minMass: b.minMass ?? (b.type === BODY_TYPES.REPULSOR ? -4.8 : 0.4),
+    maxMass: b.maxMass ?? (b.type === BODY_TYPES.REPULSOR ? -0.4 : 4.8),
     radius: b.radius ?? 30,
     softening: b.softening ?? (
       (b.type === BODY_TYPES.WELL || b.type === BODY_TYPES.REPULSOR)
@@ -37,11 +54,13 @@ export function createWorldFromConfig(config) {
     movable: Boolean(b.movable),
     passThrough: b.passThrough ?? (b.type === BODY_TYPES.WELL || b.type === BODY_TYPES.REPULSOR),
     spectral: b.spectral || defaultSpectral(b.type),
-    spin: b.spin ?? (b.type === BODY_TYPES.BLACK_HOLE ? 1.4 : 0.35),
+    spin: b.spin ?? (b.type === BODY_TYPES.BLACK_HOLE ? 1.4 : (b.type === BODY_TYPES.PULSAR ? 2.4 : 0.35)),
+    pulseAmp: b.pulseAmp ?? (b.type === BODY_TYPES.PULSAR ? 0.62 : 0),
+    pulseFreq: b.pulseFreq ?? (b.type === BODY_TYPES.PULSAR ? 2.2 : 0),
+    pulsePhase: b.pulsePhase ?? 0,
     trail: [],
-    maxTrail: b.dynamic ? 220 : 0,
+    maxTrail: b.dynamic ? 260 : 0,
     label: b.label || '',
-    // For harmonic tone pitch mapping
     noteOffset: b.noteOffset ?? idx,
   }));
 
@@ -54,7 +73,7 @@ export function createWorldFromConfig(config) {
     minSpeed: e.minSpeed ?? PHYSICS.MIN_LAUNCH_SPEED,
     maxSpeed: e.maxSpeed ?? PHYSICS.MAX_LAUNCH_SPEED,
     movable: Boolean(e.movable),
-    streamInterval: e.streamInterval ?? 0, // 0 = manual launch, >0 = sandbox continuous pulse
+    streamInterval: e.streamInterval ?? 0,
     streamTimer: e.streamPhase ?? 0,
     color: e.color || '#ffe9a8',
   }));
@@ -98,13 +117,24 @@ export function createWorldFromConfig(config) {
     id: g.id || `gate_${idx}`,
     x: g.x,
     y: g.y,
-    angle: g.angle ?? 0, // normal direction of travel
+    angle: g.angle ?? 0,
     halfWidth: g.halfWidth ?? 44,
     required: g.required ?? true,
     noteIndex: g.noteIndex ?? idx,
     triggered: false,
     triggerTime: 0,
     movable: Boolean(g.movable),
+  }));
+
+  const mirrors = (config.mirrors || []).map((m, idx) => ({
+    id: m.id || `mirror_${idx}`,
+    x: m.x,
+    y: m.y,
+    angle: m.angle ?? 0, // normal direction
+    halfWidth: m.halfWidth ?? 58,
+    movable: Boolean(m.movable),
+    noteIndex: m.noteIndex ?? (idx + 3) % 8,
+    flashTime: 0,
   }));
 
   const winds = (config.winds || []).map((w, idx) => ({
@@ -130,10 +160,11 @@ export function createWorldFromConfig(config) {
   return {
     id: config.id || 'custom',
     code: config.code || 'SANDBOX',
+    act: config.act ?? 1,
     title: config.title || 'Untitled Sector',
     subtitle: config.subtitle || '',
     hint: config.hint || '',
-    mode: config.mode || 'campaign', // 'campaign' | 'sandbox'
+    mode: config.mode || 'campaign', // 'campaign' | 'sandbox' | 'drift'
     parNodes: config.parNodes ?? 2,
     inventory: {
       well: config.inventory?.well ?? 0,
@@ -146,10 +177,16 @@ export function createWorldFromConfig(config) {
     wormholes,
     splitters,
     gates,
+    mirrors,
     winds,
     motes,
     probes: [],
     ghostTrails: [],
+    constellationLinks: [],
+    lastAnchor: null,
+    flowCombo: 0,
+    maxFlowCombo: 0,
+    flowEnergy: 0,
     time: 0,
     simTime: 0,
     shotsFired: 0,
@@ -159,6 +196,7 @@ export function createWorldFromConfig(config) {
     nBodyScale: config.nBodyScale ?? 1.0,
     liveOrbit: Boolean(config.liveOrbit),
     ambientScale: config.ambientScale || 'solstice',
+    visualTheme: config.visualTheme || null,
     viewRadius: config.viewRadius ?? 620,
   };
 }
@@ -170,6 +208,7 @@ function defaultSpectral(type) {
     case BODY_TYPES.WELL: return 'sapphire';
     case BODY_TYPES.PLANET: return 'blue';
     case BODY_TYPES.ASTEROID: return 'white';
+    case BODY_TYPES.PULSAR: return 'pulsar';
     default: return 'gold';
   }
 }
@@ -189,6 +228,7 @@ export function resetFlight(world, preserveGhost = true) {
       b.vy = b.initVy;
       b.trail = [];
     }
+    b.currentMass = getEffectiveMass(b, 0);
   }
   for (const beacon of world.beacons) {
     beacon.ignited = false;
@@ -204,12 +244,42 @@ export function resetFlight(world, preserveGhost = true) {
   }
   for (const wh of world.wormholes) wh.flashTime = 0;
   for (const sp of world.splitters) sp.flashTime = 0;
+  for (const m of world.mirrors) m.flashTime = 0;
 
   world.probes = [];
+  world.constellationLinks = [];
+  world.lastAnchor = null;
+  world.flowCombo = 0;
+  world.maxFlowCombo = 0;
+  world.flowEnergy = 0;
   world.simTime = 0;
   world.status = 'ready';
   world.failReason = '';
   world.winTime = 0;
+}
+
+/** Register a harmonic flow event (increments combo & links constellation geometry) */
+function recordFlowEvent(world, x, y, color, weight = 1, isPrediction = false) {
+  if (isPrediction) return 0;
+  world.flowCombo += 1;
+  if (world.flowCombo > world.maxFlowCombo) world.maxFlowCombo = world.flowCombo;
+  world.flowEnergy = Math.min(1.0, world.flowEnergy + 0.16 * weight);
+  if (world.lastAnchor) {
+    const dist = Math.hypot(x - world.lastAnchor.x, y - world.lastAnchor.y);
+    if (dist > 28 && dist < 820) {
+      world.constellationLinks.push({
+        x1: world.lastAnchor.x,
+        y1: world.lastAnchor.y,
+        x2: x,
+        y2: y,
+        color,
+        age: 0,
+      });
+      if (world.constellationLinks.length > 24) world.constellationLinks.shift();
+    }
+  }
+  world.lastAnchor = { x, y };
+  return world.flowCombo;
 }
 
 /** Spawn a light-probe from an emitter */
@@ -235,15 +305,17 @@ export function launchFromEmitter(world, emitter, events = null) {
     hueShift: 0,
     wormholeCooldown: 0,
     splitterCooldowns: Object.create(null),
+    mirrorCooldowns: Object.create(null),
     lastBodyDist: Object.create(null),
     photonBoosted: Object.create(null),
     maxSpeed: emitter.speed,
-    trail: [{ x, y, speed: emitter.speed, pot: 0, age: 0 }],
+    trail: [{ x, y, speed: emitter.speed, pot: 0, antigrav: 0, age: 0 }],
     trailAccum: 0,
   };
 
   world.probes.push(probe);
   world.shotsFired += 1;
+  world.lastAnchor = { x: emitter.x, y: emitter.y };
   if (world.status === 'ready' || world.status === 'failed') {
     world.status = 'flying';
     world.failReason = '';
@@ -258,7 +330,7 @@ export function launchFromEmitter(world, emitter, events = null) {
  * Compute gravitational + solar-wind acceleration at (x, y) for a massless probe.
  * Returns { ax, ay, potential, antigravRatio } without heap allocations via out-obj.
  */
-export function sampleField(bodies, winds, x, y, out) {
+export function sampleField(bodies, winds, x, y, out, simTime = 0) {
   let ax = 0;
   let ay = 0;
   let potential = 0;
@@ -268,14 +340,15 @@ export function sampleField(bodies, winds, x, y, out) {
 
   for (let i = 0; i < bodies.length; i++) {
     const b = bodies[i];
-    if (b.mass === 0) continue;
+    const effMass = b.type === BODY_TYPES.PULSAR ? getEffectiveMass(b, simTime) : b.mass;
+    if (effMass === 0) continue;
     const dx = b.x - x;
     const dy = b.y - y;
     const soft = b.softening;
     const r2 = dx * dx + dy * dy + soft * soft;
     const invR = 1 / Math.sqrt(r2);
     const invR3 = invR / r2;
-    const mu = G * b.mass;
+    const mu = G * effMass;
     const mag = mu * invR3;
     ax += dx * mag;
     ay += dy * mag;
@@ -296,7 +369,6 @@ export function sampleField(bodies, winds, x, y, out) {
     const hw = w.width * 0.5;
     const hh = w.height * 0.5;
     if (lx >= -hw && lx <= hw && ly >= -hh && ly <= hh) {
-      // Smooth edge taper near lateral boundaries
       const edgeY = 1 - Math.pow(Math.abs(ly) / hh, 4);
       const eff = w.strength * Math.max(0.2, edgeY);
       ax += Math.cos(w.angle) * eff;
@@ -312,7 +384,7 @@ export function sampleField(bodies, winds, x, y, out) {
 }
 
 /** Step dynamic N-body gravitational interactions using 4th-order Yoshida */
-export function stepDynamicBodies(bodies, dt, nBodyScale = 1.0, recordTrails = true) {
+export function stepDynamicBodies(bodies, dt, nBodyScale = 1.0, recordTrails = true, simTime = 0) {
   let hasDynamic = false;
   for (let i = 0; i < bodies.length; i++) {
     if (bodies[i].dynamic) {
@@ -329,7 +401,6 @@ export function stepDynamicBodies(bodies, dt, nBodyScale = 1.0, recordTrails = t
     const c = YOSHIDA.c[s] * dt;
     const d = YOSHIDA.d[s] * dt;
 
-    // Drift dynamic bodies
     for (let i = 0; i < n; i++) {
       const bi = bodies[i];
       if (!bi.dynamic) continue;
@@ -338,7 +409,6 @@ export function stepDynamicBodies(bodies, dt, nBodyScale = 1.0, recordTrails = t
     }
 
     if (d !== 0) {
-      // Kick dynamic bodies from all massive bodies (static and dynamic)
       for (let i = 0; i < n; i++) {
         const bi = bodies[i];
         if (!bi.dynamic) continue;
@@ -347,13 +417,14 @@ export function stepDynamicBodies(bodies, dt, nBodyScale = 1.0, recordTrails = t
         for (let j = 0; j < n; j++) {
           if (i === j) continue;
           const bj = bodies[j];
-          if (bj.mass === 0) continue;
+          const bjMass = bj.type === BODY_TYPES.PULSAR ? getEffectiveMass(bj, simTime) : bj.mass;
+          if (bjMass === 0) continue;
           const dx = bj.x - bi.x;
           const dy = bj.y - bi.y;
           const soft = Math.max(bi.softening, bj.softening, 18);
           const r2 = dx * dx + dy * dy + soft * soft;
           const invR3 = 1 / (r2 * Math.sqrt(r2));
-          const f = G * bj.mass * invR3;
+          const f = G * bjMass * invR3;
           ax += dx * f;
           ay += dy * f;
         }
@@ -369,7 +440,7 @@ export function stepDynamicBodies(bodies, dt, nBodyScale = 1.0, recordTrails = t
       if (!b.dynamic || b.maxTrail <= 0) continue;
       const t = b.trail;
       const last = t.length > 0 ? t[t.length - 1] : null;
-      if (!last || (b.x - last.x) ** 2 + (b.y - last.y) ** 2 >= 25) {
+      if (!last || (b.x - last.x) ** 2 + (b.y - last.y) ** 2 >= 20) {
         t.push({ x: b.x, y: b.y });
         if (t.length > b.maxTrail) t.shift();
       }
@@ -377,17 +448,17 @@ export function stepDynamicBodies(bodies, dt, nBodyScale = 1.0, recordTrails = t
   }
 }
 
-/** Line-segment intersection check used for Harmonic Gates */
-function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+/** Line-segment intersection returning parameter t in [0,1] along A->B, or -1 if no hit */
+function segmentIntersectionT(ax, ay, bx, by, cx, cy, dx, dy) {
   const rX = bx - ax;
   const rY = by - ay;
   const sX = dx - cx;
   const sY = dy - cy;
   const denom = rX * sY - rY * sX;
-  if (Math.abs(denom) < 1e-8) return false;
+  if (Math.abs(denom) < 1e-8) return -1;
   const t = ((cx - ax) * sY - (cy - ay) * sX) / denom;
   const u = ((cx - ax) * rY - (cy - ay) * rX) / denom;
-  return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+  return (t >= 0 && t <= 1 && u >= 0 && u <= 1) ? t : -1;
 }
 
 const _fieldScratch = { ax: 0, ay: 0, potential: 0, antigravRatio: 0 };
@@ -400,13 +471,24 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
   const isPrediction = options?.isPrediction ?? false;
   world.time += dt;
 
+  // Gentle flow energy decay when idle (stays rich while probes fly!)
+  if (!isPrediction) {
+    const activeProbes = world.probes.some(p => p.alive);
+    const decay = activeProbes ? 0.032 : 0.14;
+    world.flowEnergy = Math.max(0, world.flowEnergy - dt * decay);
+    for (let i = 0; i < world.constellationLinks.length; i++) {
+      world.constellationLinks[i].age += dt;
+    }
+  }
+
   // Sandbox continuous emitter streams
-  if (!isPrediction && world.mode === 'sandbox') {
+  if (!isPrediction && (world.mode === 'sandbox' || world.continuousFlow)) {
     for (const em of world.emitters) {
-      if (em.streamInterval > 0) {
+      const interval = em.streamInterval > 0 ? em.streamInterval : (world.continuousFlow ? 1.45 : 0);
+      if (interval > 0) {
         em.streamTimer += dt;
-        if (em.streamTimer >= em.streamInterval) {
-          em.streamTimer -= em.streamInterval;
+        if (em.streamTimer >= interval) {
+          em.streamTimer -= interval;
           launchFromEmitter(world, em, events);
         }
       }
@@ -421,12 +503,22 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
     for (const sp of world.splitters) {
       if (sp.flashTime > 0) sp.flashTime = Math.max(0, sp.flashTime - dt);
     }
+    for (const m of world.mirrors) {
+      if (m.flashTime > 0) m.flashTime = Math.max(0, m.flashTime - dt);
+    }
   }
 
   const shouldStepOrbit = world.mode === 'sandbox' || world.liveOrbit || world.status === 'flying' || world.status === 'won' || isPrediction;
   if (shouldStepOrbit) {
     world.simTime += dt;
-    stepDynamicBodies(world.bodies, dt, world.nBodyScale, !isPrediction);
+    stepDynamicBodies(world.bodies, dt, world.nBodyScale, !isPrediction, world.simTime);
+  }
+
+  // Sync effective pulsar masses for renderer & shader lensing
+  const massTime = shouldStepOrbit ? world.simTime : (world.mode === 'sandbox' ? world.time : 0);
+  for (let i = 0; i < world.bodies.length; i++) {
+    const b = world.bodies[i];
+    b.currentMass = b.type === BODY_TYPES.PULSAR ? getEffectiveMass(b, massTime) : b.mass;
   }
 
   // Integrate probes
@@ -448,10 +540,15 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
       p.splitterCooldowns[spId] -= dt;
       if (p.splitterCooldowns[spId] <= 0) delete p.splitterCooldowns[spId];
     }
+    for (const mId in p.mirrorCooldowns) {
+      p.mirrorCooldowns[mId] -= dt;
+      if (p.mirrorCooldowns[mId] <= 0) delete p.mirrorCooldowns[mId];
+    }
 
     for (let sub = 0; sub < PHYSICS.PROBE_SUBSTEPS && p.alive; sub++) {
       const prevX = p.x;
       const prevY = p.y;
+      const subTime = world.simTime - (PHYSICS.PROBE_SUBSTEPS - 1 - sub) * subDt;
 
       // 4th-order Yoshida step for probe
       for (let s = 0; s < 4; s++) {
@@ -460,7 +557,7 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
         p.x += p.vx * c;
         p.y += p.vy * c;
         if (d !== 0) {
-          sampleField(world.bodies, world.winds, p.x, p.y, _fieldScratch);
+          sampleField(world.bodies, world.winds, p.x, p.y, _fieldScratch, subTime);
           p.vx += _fieldScratch.ax * d;
           p.vy += _fieldScratch.ay * d;
         }
@@ -476,6 +573,39 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
       const speed = Math.hypot(p.vx, p.vy);
       if (speed > p.maxSpeed) p.maxSpeed = speed;
 
+      // 0. Check Phase Mirrors (specular relativistic reflection!)
+      for (let i = 0; i < world.mirrors.length; i++) {
+        const m = world.mirrors[i];
+        if (p.mirrorCooldowns[m.id]) continue;
+        const perpX = -Math.sin(m.angle) * m.halfWidth;
+        const perpY = Math.cos(m.angle) * m.halfWidth;
+        const tHit = segmentIntersectionT(prevX, prevY, p.x, p.y, m.x - perpX, m.y - perpY, m.x + perpX, m.y + perpY);
+        if (tHit >= 0) {
+          const ix = prevX + (p.x - prevX) * tHit;
+          const iy = prevY + (p.y - prevY) * tHit;
+          const nx = Math.cos(m.angle);
+          const ny = Math.sin(m.angle);
+          const dot = p.vx * nx + p.vy * ny;
+          // Reflect velocity across mirror plane with crisp photonic 1.5% boost
+          p.vx = (p.vx - 2 * dot * nx) * 1.015;
+          p.vy = (p.vy - 2 * dot * ny) * 1.015;
+          const newSpd = Math.hypot(p.vx, p.vy) || 1;
+          p.x = ix + (p.vx / newSpd) * 3.0;
+          p.y = iy + (p.vy / newSpd) * 3.0;
+          p.mirrorCooldowns[m.id] = PHYSICS.MIRROR_COOLDOWN;
+          p.hueShift = (p.hueShift + 0.16) % 0.45;
+          m.flashTime = 0.72;
+
+          // Record exact corner vertex so plasma ribbon reflects crisply
+          p.trail.push({ x: ix, y: iy, speed: newSpd, antigrav: 0, age: p.age });
+          const combo = recordFlowEvent(world, ix, iy, '#ff9ef5', 1.1, isPrediction);
+          if (events) {
+            events.push({ type: 'mirror', mirror: m, x: ix, y: iy, speed: newSpd, combo });
+          }
+          break;
+        }
+      }
+
       // 1. Check Celestial Body Collisions & Periapsis / Photon Sphere events
       for (let i = 0; i < world.bodies.length; i++) {
         const b = world.bodies[i];
@@ -488,12 +618,12 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
           const photonOuter = b.radius * 2.55;
           if (dist > b.radius * 1.04 && dist < photonOuter && !p.photonBoosted[b.id]) {
             p.photonBoosted[b.id] = true;
-            // Subtle frame-dragging slingshot energy kick
             const boost = 1.06;
             p.vx *= boost;
             p.vy *= boost;
+            const combo = recordFlowEvent(world, p.x, p.y, '#ffbe5c', 1.5, isPrediction);
             if (events) {
-              events.push({ type: 'photon_skim', x: p.x, y: p.y, body: b, speed });
+              events.push({ type: 'photon_skim', x: p.x, y: p.y, body: b, speed, combo });
             }
           }
         }
@@ -504,6 +634,7 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
           if (prev && prev.approaching && dist > prev.dist) {
             if (!prev.chimed) {
               prev.chimed = true;
+              const combo = recordFlowEvent(world, p.x, p.y, b.mass < 0 ? '#38f5c7' : '#ffe394', 0.85, isPrediction);
               events.push({
                 type: 'periapsis',
                 x: p.x,
@@ -511,6 +642,7 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
                 body: b,
                 dist: prev.dist,
                 speed,
+                combo,
               });
             }
           }
@@ -543,17 +675,13 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
         const g = world.gates[i];
         const perpX = -Math.sin(g.angle) * g.halfWidth;
         const perpY = Math.cos(g.angle) * g.halfWidth;
-        const gx1 = g.x - perpX;
-        const gy1 = g.y - perpY;
-        const gx2 = g.x + perpX;
-        const gy2 = g.y + perpY;
-
-        if (segmentsIntersect(prevX, prevY, p.x, p.y, gx1, gy1, gx2, gy2)) {
+        if (segmentIntersectionT(prevX, prevY, p.x, p.y, g.x - perpX, g.y - perpY, g.x + perpX, g.y + perpY) >= 0) {
           const firstTime = !g.triggered;
           g.triggered = true;
           g.triggerTime = world.time;
+          const combo = recordFlowEvent(world, p.x, p.y, '#62f5d1', 1.25, isPrediction);
           if (events) {
-            events.push({ type: 'gate', gate: g, x: p.x, y: p.y, firstTime, speed });
+            events.push({ type: 'gate', gate: g, x: p.x, y: p.y, firstTime, speed, combo });
           }
         }
       }
@@ -567,9 +695,10 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
         if (dx * dx + dy * dy <= (m.radius + 7) * (m.radius + 7)) {
           m.collected = true;
           m.collectTime = world.time;
+          const combo = recordFlowEvent(world, m.x, m.y, '#6ceaff', 1.15, isPrediction);
           if (events) {
             const totalCollected = world.motes.filter(mt => mt.collected).length;
-            events.push({ type: 'mote', mote: m, x: m.x, y: m.y, count: totalCollected });
+            events.push({ type: 'mote', mote: m, x: m.x, y: m.y, count: totalCollected, combo });
           }
         }
       }
@@ -600,13 +729,13 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
               p.x = partner.x + ux * (partner.radius + 4);
               p.y = partner.y + uy * (partner.radius + 4);
               p.wormholeCooldown = PHYSICS.WORMHOLE_COOLDOWN;
-              wh.flashTime = 0.65;
-              partner.flashTime = 0.65;
+              wh.flashTime = 0.75;
+              partner.flashTime = 0.75;
 
-              // Insert a discontinuity break in trail so ribbon doesn't draw a straight line across map
               p.trail.push({ break: true });
-              p.trail.push({ x: p.x, y: p.y, speed: spd, pot: 0, age: p.age });
+              p.trail.push({ x: p.x, y: p.y, speed: spd, pot: 0, antigrav: 0, age: p.age });
 
+              const combo = recordFlowEvent(world, p.x, p.y, '#4cc9ff', 1.35, isPrediction);
               if (events) {
                 events.push({
                   type: 'wormhole',
@@ -616,6 +745,7 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
                   entryY,
                   exitX: p.x,
                   exitY: p.y,
+                  combo,
                 });
               }
               break;
@@ -633,7 +763,7 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
         if (dx * dx + dy * dy <= sp.radius * sp.radius) {
           if (p.splitDepth < PHYSICS.MAX_SPLIT_DEPTH &&
               world.probes.length + spawnedProbes.length < PHYSICS.MAX_PROBES) {
-            sp.flashTime = 0.65;
+            sp.flashTime = 0.75;
             const baseAngle = Math.atan2(p.vy, p.vx);
             const spd = Math.hypot(p.vx, p.vy);
             const count = sp.splitCount === 3 ? 3 : 2;
@@ -641,7 +771,6 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
               ? [-sp.spreadAngle, 0, sp.spreadAngle]
               : [-sp.spreadAngle * 0.5, sp.spreadAngle * 0.5];
 
-            // Turn current probe into branch 0, spawn remaining branches
             for (let k = 0; k < offsets.length; k++) {
               const ang = baseAngle + offsets[k];
               const vx = Math.cos(ang) * spd;
@@ -655,7 +784,7 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
                 p.vx = vx;
                 p.vy = vy;
                 p.splitDepth += 1;
-                p.hueShift = -0.18;
+                p.hueShift = -0.24;
                 p.splitterCooldowns[sp.id] = PHYSICS.SPLITTER_COOLDOWN;
               } else {
                 const child = {
@@ -667,21 +796,26 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
                   age: p.age,
                   alive: true,
                   splitDepth: p.splitDepth,
-                  hueShift: k === 1 ? 0.22 : 0.0,
+                  hueShift: k === 1 ? 0.28 : 0.0,
                   wormholeCooldown: p.wormholeCooldown,
                   splitterCooldowns: { [sp.id]: PHYSICS.SPLITTER_COOLDOWN },
+                  mirrorCooldowns: Object.create(null),
                   lastBodyDist: Object.create(null),
                   photonBoosted: Object.create(null),
                   maxSpeed: p.maxSpeed,
-                  trail: [{ x: sp.x, y: sp.y, speed: spd, pot: 0, age: p.age }, { x: nx, y: ny, speed: spd, pot: 0, age: p.age }],
+                  trail: [
+                    { x: sp.x, y: sp.y, speed: spd, pot: 0, antigrav: 0, age: p.age },
+                    { x: nx, y: ny, speed: spd, pot: 0, antigrav: 0, age: p.age },
+                  ],
                   trailAccum: 0,
                 };
                 spawnedProbes.push(child);
               }
             }
 
+            const combo = recordFlowEvent(world, sp.x, sp.y, '#d6b6ff', 1.4, isPrediction);
             if (events) {
-              events.push({ type: 'split', splitter: sp, x: sp.x, y: sp.y, count });
+              events.push({ type: 'split', splitter: sp, x: sp.x, y: sp.y, count, combo });
             }
           }
         }
@@ -696,12 +830,11 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
           if (!beacon.ignited) {
             beacon.ignited = true;
             beacon.igniteTime = world.time;
+            const combo = recordFlowEvent(world, beacon.x, beacon.y, '#ffe394', 1.8, isPrediction);
             if (events) {
-              events.push({ type: 'beacon_ignite', beacon, x: beacon.x, y: beacon.y, speed });
+              events.push({ type: 'beacon_ignite', beacon, x: beacon.x, y: beacon.y, speed, combo });
             }
           }
-          // Probe passes gracefully through ignited beacon in multi-beacon levels OR terminates if single
-          // Allowing pass-through lets one continuous elegant arc ignite sequential beacons!
         }
       }
     }
@@ -710,16 +843,17 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
     if (p.alive) {
       const last = p.trail[p.trail.length - 1];
       const dist2 = (!last || last.break) ? 999 : (p.x - last.x) ** 2 + (p.y - last.y) ** 2;
-      if (dist2 >= 9) {
-        sampleField(world.bodies, world.winds, p.x, p.y, _fieldScratch);
+      if (dist2 >= 8) {
+        sampleField(world.bodies, world.winds, p.x, p.y, _fieldScratch, world.simTime);
         p.trail.push({
           x: p.x,
           y: p.y,
           speed: Math.hypot(p.vx, p.vy),
           antigrav: _fieldScratch.antigravRatio,
+          pot: _fieldScratch.potential,
           age: p.age,
         });
-        if (p.trail.length > 420) p.trail.shift();
+        if (p.trail.length > 460) p.trail.shift();
       }
     }
   }
@@ -728,18 +862,19 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
     world.probes.push(child);
   }
 
-  // Evaluate campaign victory / end-of-flight
-  if (world.mode === 'campaign' && world.status === 'flying') {
+  // Evaluate campaign / drift victory or end-of-flight
+  if ((world.mode === 'campaign' || world.mode === 'drift') && world.status === 'flying') {
     const allBeaconsLit = world.beacons.length > 0 && world.beacons.every(b => b.ignited);
     const allRequiredGates = world.gates.every(g => !g.required || g.triggered);
 
     if (allBeaconsLit && allRequiredGates) {
       world.status = 'won';
       world.winTime = world.time;
+      if (!isPrediction) world.flowEnergy = 1.0;
       if (events) {
         events.push({ type: 'sector_complete', world });
       }
-    } else if (world.probes.length > 0 && world.probes.every(p => !p.alive)) {
+    } else if (!world.continuousFlow && world.probes.length > 0 && world.probes.every(p => !p.alive)) {
       world.status = 'failed';
       if (allBeaconsLit && !allRequiredGates) {
         world.failReason = 'Ignited beacon, but missed a required Harmonic Gate.';
@@ -752,22 +887,21 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
     }
   }
 
-  // Prune dead probes in sandbox after short trail linger
-  if (world.mode === 'sandbox' && world.probes.length > 24) {
+  // Prune old dead probes in sandbox / continuous flow
+  if ((world.mode === 'sandbox' || world.continuousFlow) && world.probes.length > 26) {
     world.probes = world.probes.filter(p => p.alive || p.age < PHYSICS.MAX_PROBE_LIFETIME + 2);
   }
 }
 
 /**
- * Predict exact future trajectories for all emitters in lockstep with moving/orbiting bodies!
- * Returns rich telemetry: segments, beacon hit indicators, gate hit indicators, impact markers.
+ * Predict exact future trajectories for all emitters in lockstep with moving/orbiting bodies,
+ * breathing pulsars, phase mirrors, wormholes, and splitters!
  */
 export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
   if (!world.emitters || world.emitters.length === 0) {
-    return { paths: [], hitBeacons: new Set(), hitGates: new Set(), hitMotes: new Set(), impacts: [], willWin: false };
+    return { paths: [], hitBeacons: new Set(), hitGates: new Set(), hitMotes: new Set(), impacts: [], periapses: [], reflections: [], willWin: false };
   }
 
-  // Build lightweight clone for deterministic simulation from current ready/paused state
   const sim = {
     mode: 'campaign',
     status: 'flying',
@@ -775,6 +909,11 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
     simTime: 0,
     shotsFired: 0,
     nBodyScale: world.nBodyScale,
+    flowCombo: 0,
+    maxFlowCombo: 0,
+    flowEnergy: 0,
+    constellationLinks: [],
+    lastAnchor: null,
     bodies: world.bodies.map(b => ({
       ...b,
       x: b.x,
@@ -788,6 +927,7 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
     wormholes: world.wormholes.map(w => ({ ...w, flashTime: 0 })),
     splitters: world.splitters.map(s => ({ ...s, flashTime: 0 })),
     gates: world.gates.map(g => ({ ...g, triggered: false, triggerTime: 0 })),
+    mirrors: world.mirrors.map(m => ({ ...m, flashTime: 0 })),
     winds: world.winds,
     motes: world.motes.map(m => ({ ...m, collected: false, collectTime: 0 })),
     probes: [],
@@ -801,6 +941,7 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
   const events = [];
   const impacts = [];
   const periapses = [];
+  const reflections = [];
 
   for (let step = 0; step < maxSteps; step++) {
     events.length = 0;
@@ -811,6 +952,8 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
         impacts.push({ x: ev.x, y: ev.y, type: ev.type });
       } else if (ev.type === 'photon_skim') {
         periapses.push({ x: ev.x, y: ev.y, type: 'photon' });
+      } else if (ev.type === 'mirror') {
+        reflections.push({ x: ev.x, y: ev.y });
       }
     }
     if (sim.status === 'won') break;
@@ -832,6 +975,7 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
     hitMotes,
     impacts,
     periapses,
+    reflections,
     willWin: sim.status === 'won',
   };
 }

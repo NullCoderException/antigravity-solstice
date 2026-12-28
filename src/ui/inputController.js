@@ -1,12 +1,12 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Tactile Input & Spacetime Sculpting Controller
+ * ANTIGRAVITY: SOLSTICE — Tactile Input & Spacetime Sculpting Controller (v2.3)
  *
  * Handles:
  *  - Drag-to-aim launch handles (smooth angle + velocity sculpting)
- *  - Drag-to-move Gravity Wells, Antigravity Repulsors & Sandbox entities
- *  - Scroll-to-tune mass directly over movable nodes, or zoom camera over empty space
- *  - Click-to-place inventory / sandbox tools (including paired Wormholes & auto-orbiting Planets)
- *  - Smooth camera pan/zoom & complete keyboard shortcuts
+ *  - Drag-to-move Gravity Wells, Antigravity Repulsors, Phase Mirrors, Pulsars & Sandbox nodes
+ *  - Scroll-to-tune mass directly over movable nodes, rotate Phase Mirrors on scroll, or zoom camera
+ *  - Click-to-place inventory / sandbox tools (including Pulsars, Phase Mirrors, Wormholes & Orbiting Planets)
+ *  - Undo / Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`), Cinema Mode (`H`), Continuous Flow (`L`)
  */
 
 import { BODY_TYPES, PHYSICS } from '../sim/constants.js';
@@ -17,7 +17,7 @@ export class InputController {
     this.canvas = canvas;
     this.app = app;
 
-    this.dragMode = null; // 'aim' | 'body' | 'emitter' | 'wormhole' | 'splitter' | 'gate' | 'beacon' | 'pan'
+    this.dragMode = null;
     this.dragTarget = null;
     this.dragOffsetX = 0;
     this.dragOffsetY = 0;
@@ -26,7 +26,8 @@ export class InputController {
     this.spacePressed = false;
     this.pointerWorld = { x: 0, y: 0 };
     this.pointerScreen = { x: 0, y: 0 };
-    this.pendingWormholeFirst = null; // stores first portal when placing a pair
+    this.pendingWormholeFirst = null;
+    this._didMutateDuringDrag = false;
 
     this._bindEvents();
   }
@@ -68,7 +69,7 @@ export class InputController {
     const world = this.app.world;
     const isSandbox = world.mode === 'sandbox';
 
-    // 1. Check Emitter Aim Handles first (high priority for surgical aiming!)
+    // 1. Emitter Aim Handles (highest priority!)
     for (const em of world.emitters) {
       const s = this.worldToScreen(em.x, em.y);
       const speedNorm = (em.speed - PHYSICS.MIN_LAUNCH_SPEED) / (PHYSICS.MAX_LAUNCH_SPEED - PHYSICS.MIN_LAUNCH_SPEED);
@@ -79,16 +80,15 @@ export class InputController {
       const lx = sx - rect.left;
       const ly = sy - rect.top;
 
-      if (Math.hypot(lx - hx, ly - hy) <= 22) {
+      if (Math.hypot(lx - hx, ly - hy) <= 24) {
         return { kind: 'aim', target: em };
       }
-      // Clicking emitter core in campaign aims; in sandbox drags emitter (shift-drag aims)
       if (Math.hypot(lx - s.x, ly - s.y) <= 24) {
         return { kind: (isSandbox && em.movable) ? 'emitter' : 'aim', target: em };
       }
     }
 
-    // 2. Movable Bodies (in reverse draw order)
+    // 2. Movable Bodies
     for (let i = world.bodies.length - 1; i >= 0; i--) {
       const b = world.bodies[i];
       const hitR = Math.max(b.radius + 10, 26);
@@ -100,7 +100,19 @@ export class InputController {
       }
     }
 
-    // 3. Wormholes, Splitters, Gates, Beacons (movable in Sandbox)
+    // 3. Phase Mirrors, Wormholes, Splitters, Gates, Beacons
+    for (const m of (world.mirrors || [])) {
+      const perpX = -Math.sin(m.angle);
+      const perpY = Math.cos(m.angle);
+      const dx = wx - m.x;
+      const dy = wy - m.y;
+      const along = Math.abs(dx * perpX + dy * perpY);
+      const across = Math.abs(dx * Math.cos(m.angle) + dy * Math.sin(m.angle));
+      if (along <= m.halfWidth + 8 && across <= 16) {
+        if (m.movable || isSandbox) return { kind: 'mirror', target: m };
+      }
+    }
+
     if (isSandbox) {
       for (const wh of world.wormholes) {
         if (Math.hypot(wx - wh.x, wy - wh.y) <= wh.radius + 10) return { kind: 'wormhole', target: wh };
@@ -128,20 +140,19 @@ export class InputController {
     this.pointerWorld = w;
     this.pointerScreen = { x: e.clientX, y: e.clientY };
 
-    // Middle-button or Space+Left -> Pan Camera
     if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
       this.dragMode = 'pan';
       this.panStartScreen = { x: e.clientX, y: e.clientY };
-      this.panStartCam = { x: this.app.camera.x, y: this.app.camera.y };
+      this.panStartCam = { x: this.app.cameraTarget.x, y: this.app.cameraTarget.y };
       this.canvas.style.cursor = 'grabbing';
       return;
     }
 
     if (e.button !== 0) return;
 
-    // Active placement tool?
     const tool = this.app.uiState.activeTool;
     if (tool && tool !== 'select') {
+      this.app.pushUndoSnapshot();
       this._placeWithTool(tool, w.x, w.y);
       return;
     }
@@ -149,15 +160,15 @@ export class InputController {
     const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
     if (!hit) {
       this.app.selectEntity(null);
-      // Dragging empty space pans the camera naturally!
       this.dragMode = 'pan';
       this.panStartScreen = { x: e.clientX, y: e.clientY };
-      this.panStartCam = { x: this.app.camera.x, y: this.app.camera.y };
+      this.panStartCam = { x: this.app.cameraTarget.x, y: this.app.cameraTarget.y };
       this.canvas.style.cursor = 'grabbing';
       return;
     }
 
     if (hit.kind === 'aim') {
+      this.app.pushUndoSnapshot();
       this.dragMode = 'aim';
       this.dragTarget = hit.target;
       this.app.uiState.aimingEmitterId = hit.target.id;
@@ -171,10 +182,12 @@ export class InputController {
       return;
     }
 
+    this.app.pushUndoSnapshot();
     this.dragMode = hit.kind;
     this.dragTarget = hit.target;
     this.dragOffsetX = hit.target.x - w.x;
     this.dragOffsetY = hit.target.y - w.y;
+    this._didMutateDuringDrag = false;
     this.app.selectEntity(hit.target, hit.kind);
     this.app.audio.playUiTick(540);
   }
@@ -188,8 +201,10 @@ export class InputController {
     if (this.dragMode === 'pan') {
       const dx = (e.clientX - this.panStartScreen.x) / this.app.camera.zoom;
       const dy = (e.clientY - this.panStartScreen.y) / this.app.camera.zoom;
-      this.app.camera.x = this.panStartCam.x - dx;
-      this.app.camera.y = this.panStartCam.y - dy;
+      this.app.cameraTarget.x = this.panStartCam.x - dx;
+      this.app.cameraTarget.y = this.panStartCam.y - dy;
+      this.app.camera.x = this.app.cameraTarget.x;
+      this.app.camera.y = this.app.cameraTarget.y;
       return;
     }
 
@@ -205,11 +220,11 @@ export class InputController {
         this.dragTarget.initX = this.dragTarget.x;
         this.dragTarget.initY = this.dragTarget.y;
       }
+      this._didMutateDuringDrag = true;
       this.app.onWorldEdited();
       return;
     }
 
-    // Hover feedback & placement preview
     const tool = this.app.uiState.activeTool;
     if (tool && tool !== 'select') {
       this.app.uiState.placementPreview = this._buildPlacementPreview(tool, w.x, w.y);
@@ -244,7 +259,6 @@ export class InputController {
     const dist = Math.hypot(dx, dy);
     if (dist > 6) {
       em.angle = Math.atan2(dy, dx);
-      // Map handle length smoothly to launch speed
       const norm = Math.max(0, Math.min(1, (dist - 36) / 140));
       em.speed = em.minSpeed + norm * (em.maxSpeed - em.minSpeed);
       this.app.onWorldEdited();
@@ -257,13 +271,21 @@ export class InputController {
     const w = this.screenToWorld(e.clientX, e.clientY);
     const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
 
-    // Scroll directly over a movable Gravity Well or Antigravity Repulsor to tune mass!
+    // Scroll directly over a movable Mirror to rotate it!
+    if (hit && hit.kind === 'mirror' && (hit.target.movable || this.app.world.mode === 'sandbox')) {
+      hit.target.angle += (e.deltaY > 0 ? 0.08 : -0.08);
+      this.app.audio.playUiTick(720);
+      this.app.onWorldEdited();
+      this.app.hud.syncInspector();
+      return;
+    }
+
+    // Scroll directly over a movable Gravity Well / Antigravity Repulsor to tune mass!
     if (hit && hit.kind === 'body' && hit.target.mass !== 0 &&
         (hit.target.movable || this.app.world.mode === 'sandbox')) {
       const b = hit.target;
       const delta = e.deltaY > 0 ? -0.2 : 0.2;
       if (b.mass < 0) {
-        // Antigravity: scroll up makes repulsion stronger (more negative)
         b.mass = Math.max(b.minMass ?? -5.5, Math.min(b.maxMass ?? -0.4, b.mass - delta));
       } else {
         b.mass = Math.max(b.minMass ?? 0.4, Math.min(b.maxMass ?? 6.5, b.mass + delta));
@@ -274,14 +296,17 @@ export class InputController {
       return;
     }
 
-    // Otherwise zoom camera smoothly around mouse cursor
-    const cam = this.app.camera;
+    // Smooth cursor-anchored zoom
+    const cam = this.app.cameraTarget;
     const before = this.screenToWorld(e.clientX, e.clientY);
-    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+    const factor = e.deltaY < 0 ? 1.11 : 1 / 1.11;
     cam.zoom = Math.max(0.32, Math.min(3.2, cam.zoom * factor));
+    this.app.camera.zoom = cam.zoom;
     const after = this.screenToWorld(e.clientX, e.clientY);
     cam.x += before.x - after.x;
     cam.y += before.y - after.y;
+    this.app.camera.x = cam.x;
+    this.app.camera.y = cam.y;
   }
 
   _onRightClick(e) {
@@ -294,6 +319,7 @@ export class InputController {
     const w = this.screenToWorld(e.clientX, e.clientY);
     const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
     if (hit && (hit.target.playerPlaced || this.app.world.mode === 'sandbox')) {
+      this.app.pushUndoSnapshot();
       this.app.deleteEntity(hit.target, hit.kind);
     }
   }
@@ -309,6 +335,8 @@ export class InputController {
         return { x: wx, y: wy, radius: 34, color: '#ffcb6b', label: 'SPAWN STAR' };
       case 'blackhole':
         return { x: wx, y: wy, radius: 32, color: '#ff7b3b', label: 'SPAWN BLACK HOLE' };
+      case 'pulsar':
+        return { x: wx, y: wy, radius: 30, color: '#e26bff', label: 'SPAWN HARMONIC PULSAR' };
       case 'planet': {
         const orb = computeCircularOrbitVelocity(world.bodies, wx, wy, false, world.nBodyScale);
         return {
@@ -317,6 +345,8 @@ export class InputController {
           orbitHost: orb.host,
         };
       }
+      case 'mirror':
+        return { x: wx, y: wy, radius: 42, color: '#f5a8ff', label: 'PLACE PHASE MIRROR' };
       case 'wormhole':
         return {
           x: wx, y: wy, radius: 26, color: '#4cc9ff',
@@ -337,11 +367,11 @@ export class InputController {
 
   _placeWithTool(tool, wx, wy) {
     const world = this.app.world;
-    const isCampaign = world.mode === 'campaign';
+    const isPuzzle = world.mode === 'campaign' || world.mode === 'drift';
     const uid = `u_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
 
     if (tool === 'repulsor' || tool === 'well') {
-      if (isCampaign) {
+      if (isPuzzle) {
         if ((world.inventory[tool] || 0) <= 0) {
           this.app.setActiveTool('select');
           return;
@@ -356,6 +386,7 @@ export class InputController {
         x: wx, y: wy, vx: 0, vy: 0,
         initX: wx, initY: wy, initVx: 0, initVy: 0,
         mass: isAnti ? -2.2 : 2.2,
+        currentMass: isAnti ? -2.2 : 2.2,
         minMass: isAnti ? -4.8 : 0.4,
         maxMass: isAnti ? -0.4 : 4.8,
         radius: isAnti ? 24 : 22,
@@ -375,32 +406,37 @@ export class InputController {
       this.app.selectEntity(body, 'body');
       this.app.audio.playUiTick(isAnti ? 840 : 520);
       this.app.overlay.addRing(wx, wy, 70, isAnti ? '#38f5c7' : '#5ca8ff', 0.45, 2.0);
-      if (isCampaign && world.inventory[tool] <= 0) {
+      this.app.webgl.addSpacetimeRipple(wx, wy, 0.55, isAnti ? [0.22, 0.98, 0.78] : [0.38, 0.68, 1.0]);
+      if (isPuzzle && world.inventory[tool] <= 0) {
         this.app.setActiveTool('select');
       }
       this.app.onWorldEdited();
       return;
     }
 
-    // Sandbox-only spawning tools
-    if (tool === 'star' || tool === 'blackhole') {
+    if (tool === 'star' || tool === 'blackhole' || tool === 'pulsar') {
       const isBH = tool === 'blackhole';
+      const isPul = tool === 'pulsar';
       const body = {
         id: uid,
-        type: isBH ? BODY_TYPES.BLACK_HOLE : BODY_TYPES.STAR,
+        type: isBH ? BODY_TYPES.BLACK_HOLE : (isPul ? BODY_TYPES.PULSAR : BODY_TYPES.STAR),
         x: wx, y: wy, vx: 0, vy: 0,
         initX: wx, initY: wy, initVx: 0, initVy: 0,
-        mass: isBH ? 4.6 : 2.8,
+        mass: isBH ? 4.6 : (isPul ? 2.9 : 2.8),
+        currentMass: isBH ? 4.6 : (isPul ? 2.9 : 2.8),
         minMass: 0.5,
         maxMass: 9.0,
-        radius: isBH ? 34 : 36,
+        radius: isBH ? 34 : (isPul ? 30 : 36),
         softening: PHYSICS.DEFAULT_SOFTENING,
         dynamic: false,
         movable: true,
         playerPlaced: true,
         passThrough: false,
-        spectral: isBH ? 'amber' : (Math.random() > 0.45 ? 'gold' : 'blue'),
-        spin: isBH ? 1.4 : 0.4,
+        spectral: isBH ? 'amber' : (isPul ? 'pulsar' : (Math.random() > 0.45 ? 'gold' : 'blue')),
+        spin: isBH ? 1.4 : (isPul ? 2.4 : 0.4),
+        pulseAmp: isPul ? 0.62 : 0,
+        pulseFreq: isPul ? 2.2 : 0,
+        pulsePhase: 0,
         trail: [],
         maxTrail: 0,
         label: '',
@@ -418,6 +454,7 @@ export class InputController {
         initX: wx, initY: wy,
         initVx: orb.vx, initVy: orb.vy,
         mass: 0.08,
+        currentMass: 0.08,
         minMass: 0.01,
         maxMass: 2.0,
         radius: 15,
@@ -426,15 +463,19 @@ export class InputController {
         movable: true,
         playerPlaced: true,
         passThrough: false,
-        spectral: ['blue', 'gold', 'mint', 'amber'][world.bodies.length % 4],
+        spectral: ['blue', 'gold', 'mint', 'amber', 'magenta'][world.bodies.length % 5],
         spin: 0.5,
         trail: [],
-        maxTrail: 220,
+        maxTrail: 240,
         label: '',
         noteOffset: world.bodies.length,
       };
       world.bodies.push(body);
       this.app.selectEntity(body, 'body');
+    } else if (tool === 'mirror') {
+      const m = { id: uid, x: wx, y: wy, angle: Math.PI * 0.5, halfWidth: 92, movable: true, noteIndex: (world.mirrors.length + 2) % 8, flashTime: 0.5 };
+      world.mirrors.push(m);
+      this.app.selectEntity(m, 'mirror');
     } else if (tool === 'wormhole') {
       if (!this.pendingWormholeFirst) {
         const cIdx = Math.floor(world.wormholes.length / 2) % 4;
@@ -468,11 +509,25 @@ export class InputController {
 
     this.app.audio.playUiTick(700);
     this.app.overlay.addRing(wx, wy, 65, '#ffe394', 0.42, 1.8);
+    this.app.webgl.addSpacetimeRipple(wx, wy, 0.55, [1.0, 0.84, 0.48]);
     this.app.onWorldEdited();
   }
 
   _onKeyDown(e) {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) {
+      return;
+    }
+
+    // Undo / Redo (Cmd+Z / Ctrl+Z, Cmd+Shift+Z / Ctrl+Y)
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) this.app.redo();
+      else this.app.undo();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      this.app.redo();
       return;
     }
 
@@ -499,15 +554,24 @@ export class InputController {
       this.app.fitCamera();
     } else if (key === 'm') {
       this.app.toggleMute();
+    } else if (key === 'h') {
+      this.app.toggleCinemaMode();
+    } else if (key === 'l') {
+      this.app.toggleContinuousFlow();
     } else if (key === '[') {
       this.app.stepTimeScale(-1);
     } else if (key === ']') {
       this.app.stepTimeScale(1);
     } else if (key === 'escape') {
+      if (this.app.uiState.cinemaMode) {
+        this.app.toggleCinemaMode();
+        return;
+      }
       this.pendingWormholeFirst = null;
       this.app.setActiveTool('select');
       this.app.hud.closeModals();
     } else if ((key === 'delete' || key === 'backspace') && this.app.uiState.selectedEntity) {
+      this.app.pushUndoSnapshot();
       this.app.deleteEntity(this.app.uiState.selectedEntity, this.app.uiState.selectedKind);
     } else if (key === 'arrowleft' || key === 'arrowright') {
       const em = this.app.world.emitters[0];
