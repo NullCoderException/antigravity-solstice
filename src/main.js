@@ -23,7 +23,7 @@ import { generateDriftSector } from './sim/driftGenerator.js';
 import { WebGLEngine } from './render/webglEngine.js';
 import { OverlayRenderer } from './render/overlayCanvas.js';
 import { CelestiaAudio } from './audio/celestiaAudio.js';
-import { InputController } from './ui/inputController.js';
+import { InputController, canDeleteWorldEntity } from './ui/inputController.js';
 import { HudController } from './ui/hud.js';
 
 const TIME_SCALES = [0.25, 1, 2];
@@ -37,7 +37,7 @@ class SolsticeApp {
     this.overlay = new OverlayRenderer(this.overlayCanvas);
     this.audio = new CelestiaAudio();
 
-    this.camera = { x: 0, y: 0, zoom: 1.0 };
+    this.camera = { x: 0, y: 0, zoom: 1.0, shakeX: 0, shakeY: 0 };
     this.cameraTarget = { x: 0, y: 0, zoom: 1.0 };
     this.timeScale = 1.0;
     this._juiceTimeScale = 1.0; // smooth cinematic micro time-dilation on epic moments!
@@ -53,7 +53,7 @@ class SolsticeApp {
       flowPulse: true,
       reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || false,
     });
-    this.driftState = this._loadJSON(STORAGE_KEYS.DRIFT, { streak: 1, bestStreak: 0 });
+    this.driftState = this._loadDriftState();
 
     // Apply persisted atmosphere settings
     this.webgl.setTheme(this.settings.theme, true);
@@ -72,12 +72,14 @@ class SolsticeApp {
       hoveredId: null,
       aimingEmitterId: null,
       placementPreview: null,
+      dragInvalidPreview: null,
       hidePrediction: false,
       hideAim: false,
     };
 
     this._undoStack = [];
     this._redoStack = [];
+    this._autoRewindTimer = null;
     this._prediction = null;
     this._predictionDirty = true;
     this._accumulator = 0;
@@ -109,6 +111,33 @@ class SolsticeApp {
     };
 
     requestAnimationFrame((now) => this._loop(now));
+  }
+
+  _loadDriftState() {
+    try {
+      const rawV2 = localStorage.getItem(STORAGE_KEYS.DRIFT);
+      if (rawV2) {
+        const parsed = JSON.parse(rawV2);
+        return {
+          streak: Math.max(0, Number(parsed?.streak) || 0),
+          bestStreak: Math.max(0, Number(parsed?.bestStreak) || 0),
+        };
+      }
+      // Migrate legacy v1 schema where `streak` was 1-based constellation index
+      const rawV1 = localStorage.getItem(STORAGE_KEYS.DRIFT_V1);
+      if (rawV1) {
+        const legacy = JSON.parse(rawV1);
+        const migrated = {
+          streak: Math.max(0, (Number(legacy?.streak) || 1) - 1),
+          bestStreak: Math.max(0, Number(legacy?.bestStreak) || 0),
+        };
+        this._saveJSON(STORAGE_KEYS.DRIFT, migrated);
+        return migrated;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return { streak: 0, bestStreak: 0 };
   }
 
   _loadJSON(key, fallback) {
@@ -149,7 +178,7 @@ class SolsticeApp {
       this.hud.dismissTitle();
       if (kind === 'level') this.loadCampaignLevel(idx, false);
       else if (kind === 'preset') this.loadSandboxPreset(idx);
-      else if (kind === 'drift') this.startCosmicDrift(idx || 1, false);
+      else if (kind === 'drift') this.startCosmicDrift(Math.max(0, (idx || 1) - 1), false);
       return;
     }
 
@@ -248,11 +277,36 @@ class SolsticeApp {
     this.hud.showToast('Redo', 900);
   }
 
+  _cancelAutoRewind() {
+    if (this._autoRewindTimer) {
+      clearTimeout(this._autoRewindTimer);
+      this._autoRewindTimer = null;
+    }
+  }
+
+  _scheduleAutoRewind(targetWorld) {
+    this._cancelAutoRewind();
+    this._autoRewindTimer = setTimeout(() => {
+      this._autoRewindTimer = null;
+      if (this.world === targetWorld && this.world.status === 'failed' && !this.world.continuousFlow) {
+        resetFlight(this.world, true);
+        this._predictionDirty = true;
+        this.hud.syncAll();
+      }
+    }, 500);
+  }
+
+  _freshDriftSeed() {
+    return ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
+  }
+
   loadWorldConfig(config, withWarp = false) {
+    this._cancelAutoRewind();
     this.world = createWorldFromConfig(config);
     this.paused = false;
     this._undoStack.length = 0;
     this._redoStack.length = 0;
+    this.uiState.dragInvalidPreview = null;
     this.setActiveTool('select');
     this.selectEntity(null);
     this.webgl.clearParticles();
@@ -270,18 +324,21 @@ class SolsticeApp {
   }
 
   loadCampaignLevel(index, withWarp = false) {
-    const clamped = ((index % CAMPAIGN_LEVELS.length) + CAMPAIGN_LEVELS.length) % CAMPAIGN_LEVELS.length;
+    const clamped = Math.max(0, Math.min(CAMPAIGN_LEVELS.length - 1, index));
     this.currentLevelIndex = clamped;
     this.loadWorldConfig(CAMPAIGN_LEVELS[clamped], withWarp);
   }
 
-  startCosmicDrift(streak = null, withWarp = true) {
-    const nextStreak = streak ?? (this.driftState.streak || 1);
-    this.driftState.streak = nextStreak;
-    this._saveJSON(STORAGE_KEYS.DRIFT, this.driftState);
-    const cfg = generateDriftSector(nextStreak);
+  startCosmicDrift(completedStreak = null, withWarp = true, customSeed = null) {
+    if (completedStreak !== null) {
+      this.driftState.streak = Math.max(0, completedStreak);
+      this._saveJSON(STORAGE_KEYS.DRIFT, this.driftState);
+    }
+    const sectorNum = (this.driftState.streak || 0) + 1;
+    const seed = customSeed ?? this._freshDriftSeed();
+    const cfg = generateDriftSector(sectorNum, seed);
     this.loadWorldConfig(cfg, withWarp);
-    this.hud.showToast(`Cosmic Drift · Constellation #${nextStreak}`, 2200);
+    this.hud.showToast(`Cosmic Drift · Constellation #${sectorNum} (Streak ${this.driftState.streak || 0})`, 2200);
   }
 
   loadSandboxPreset(index) {
@@ -295,9 +352,9 @@ class SolsticeApp {
 
   prevLevel() {
     if (this.world.mode === 'campaign') {
-      this.loadCampaignLevel(this.currentLevelIndex - 1);
-    } else if (this.world.mode === 'drift') {
-      this.startCosmicDrift(Math.max(1, (this.driftState.streak || 1) - 1), true);
+      if (this.currentLevelIndex > 0) {
+        this.loadCampaignLevel(this.currentLevelIndex - 1);
+      }
     }
   }
 
@@ -305,12 +362,22 @@ class SolsticeApp {
     if (this.world.mode === 'campaign') {
       if (this.currentLevelIndex < CAMPAIGN_LEVELS.length - 1) {
         this.loadCampaignLevel(this.currentLevelIndex + 1, true);
-      } else {
-        this.startCosmicDrift(1, true);
+      } else if (this.world.status === 'won') {
+        this.startCosmicDrift(0, true);
         this.hud.showToast('All 18 Solstice Sectors Awakened! Entering Endless Cosmic Drift ✦', 3600);
       }
     } else if (this.world.mode === 'drift') {
-      this.startCosmicDrift((this.driftState.streak || 1) + 1, true);
+      if (this.world.status !== 'won') {
+        // Skipping an uncompleted Drift sector resets current streak (preserving bestStreak)
+        this.driftState.streak = 0;
+        this._saveJSON(STORAGE_KEYS.DRIFT, this.driftState);
+        const cfg = generateDriftSector(1, this._freshDriftSeed());
+        this.loadWorldConfig(cfg, true);
+        this.hud.showToast('Skipped · Drift streak reset to 0 · Fresh Constellation', 2200);
+      } else {
+        // Completed sector already incremented streak in sector_complete
+        this.startCosmicDrift(null, true);
+      }
     }
   }
 
@@ -327,7 +394,12 @@ class SolsticeApp {
     this.hud.syncInspector();
   }
 
+  canDeleteEntity(entity, kind) {
+    return canDeleteWorldEntity(this.world, entity, kind);
+  }
+
   deleteEntity(entity, kind) {
+    if (!this.canDeleteEntity(entity, kind)) return false;
     const w = this.world;
     if (kind === 'body') {
       const idx = w.bodies.indexOf(entity);
@@ -357,9 +429,11 @@ class SolsticeApp {
     this.audio.playUiTick(360);
     this.onWorldEdited();
     this.hud.syncAll();
+    return true;
   }
 
   onWorldEdited() {
+    this._cancelAutoRewind();
     if ((this.world.mode === 'campaign' || this.world.mode === 'drift') &&
         !this.world.continuousFlow &&
         (this.world.status === 'flying' || this.world.status === 'failed')) {
@@ -370,6 +444,7 @@ class SolsticeApp {
   }
 
   triggerLaunch() {
+    this._cancelAutoRewind();
     this.audio.unlock();
     const w = this.world;
     if (w.mode === 'campaign' || w.mode === 'drift') {
@@ -388,6 +463,7 @@ class SolsticeApp {
   }
 
   resetCurrentFlight() {
+    this._cancelAutoRewind();
     resetFlight(this.world, true);
     this.webgl.clearParticles();
     this._predictionDirty = true;
@@ -419,6 +495,7 @@ class SolsticeApp {
 
   toggleContinuousFlow() {
     if (this.world.mode === 'sandbox') return;
+    this._cancelAutoRewind();
     this.world.continuousFlow = !this.world.continuousFlow;
     if (this.world.continuousFlow) {
       this.audio.unlock();
@@ -681,15 +758,20 @@ class SolsticeApp {
             }, 950);
           } else if (w.mode === 'drift') {
             // Seamless hypnotic Cosmic Drift hyperspace auto-glide!
-            const curStreak = this.driftState.streak || 1;
-            if (curStreak > (this.driftState.bestStreak || 0)) {
-              this.driftState.bestStreak = curStreak;
+            // Guard per-world so resetting inside the auto-advance window cannot farm streak.
+            if (!w.driftCredited) {
+              w.driftCredited = true;
+              const completedStreak = (this.driftState.streak || 0) + 1;
+              this.driftState.streak = completedStreak;
+              if (completedStreak > (this.driftState.bestStreak || 0)) {
+                this.driftState.bestStreak = completedStreak;
+              }
               this._saveJSON(STORAGE_KEYS.DRIFT, this.driftState);
+              this.hud.showToast(`✦ Constellation #${completedStreak} Awakened · Rank ${rank} · Gliding deeper...`, 2000);
             }
-            this.hud.showToast(`✦ Constellation #${curStreak} Awakened · Rank ${rank} · Gliding deeper...`, 2000);
             setTimeout(() => {
               if (this.world === w && w.status === 'won') {
-                this.startCosmicDrift(curStreak + 1, true);
+                this.startCosmicDrift(null, true);
               }
             }, 1450);
           }
@@ -697,6 +779,9 @@ class SolsticeApp {
         }
         case 'flight_ended': {
           this.hud.showToast(ev.reason || 'Signal lost — adjust aim or press Space to relaunch', 2600);
+          if (this.world.mode === 'campaign' || this.world.mode === 'drift') {
+            this._scheduleAutoRewind(this.world);
+          }
           break;
         }
       }
@@ -769,16 +854,16 @@ class SolsticeApp {
       this.audio.updateFlightState(speedNorm, avgAnti, this.world.flowEnergy || 0, aliveCount);
     }
 
-    // Recompute live predictive trajectory when world edited or when live orbiting
+    // Recompute live predictive trajectory when world edited or when live orbiting / streaming
     const shouldShowPred = !this.uiState.titleOpen &&
       (this.world.mode !== 'sandbox'
-        ? (this.world.status !== 'flying' && this.world.status !== 'won') || Boolean(this.world.continuousFlow)
+        ? (this.world.status === 'ready' || Boolean(this.world.continuousFlow))
         : this.world.emitters.some(e => e.streamInterval === 0));
 
     this.uiState.hidePrediction = !shouldShowPred;
     this.uiState.hideAim = this.uiState.titleOpen || (this.world.mode !== 'sandbox' && this.world.status === 'flying' && !this.world.continuousFlow);
 
-    if (shouldShowPred && (this._predictionDirty || this.world.liveOrbit || this.world.mode === 'sandbox')) {
+    if (shouldShowPred && (this._predictionDirty || this.world.liveOrbit || this.world.mode === 'sandbox' || this.world.continuousFlow)) {
       this._prediction = predictTrajectory(this.world);
       this._predictionDirty = false;
     }
@@ -787,6 +872,11 @@ class SolsticeApp {
     const audioMetrics = this.audio.getAudioMetrics(this._elapsed);
     this.webgl.updateParticles(rawDt, audioMetrics, this.world.flowEnergy || 0);
     this.overlay.update(rawDt);
+
+    // Compute per-frame camera shake once and share identically across WebGL2 & 2D Overlay
+    const shakeAmt = this.webgl.shake;
+    this.camera.shakeX = shakeAmt > 0.05 ? (Math.random() - 0.5) * shakeAmt : 0;
+    this.camera.shakeY = shakeAmt > 0.05 ? (Math.random() - 0.5) * shakeAmt : 0;
 
     // Subtle flight-focus HUD dimming & live Flow meter pulse
     this.hud.updateFrame(this.world, audioMetrics);

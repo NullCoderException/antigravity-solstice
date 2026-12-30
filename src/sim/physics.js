@@ -52,6 +52,7 @@ export function createWorldFromConfig(config) {
     ),
     dynamic: Boolean(b.dynamic),
     movable: Boolean(b.movable),
+    playerPlaced: Boolean(b.playerPlaced),
     passThrough: b.passThrough ?? (b.type === BODY_TYPES.WELL || b.type === BODY_TYPES.REPULSOR),
     spectral: b.spectral || defaultSpectral(b.type),
     spin: b.spin ?? (b.type === BODY_TYPES.BLACK_HOLE ? 1.4 : (b.type === BODY_TYPES.PULSAR ? 2.4 : 0.35)),
@@ -530,7 +531,7 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
     if (!p.alive) continue;
 
     p.age += dt;
-    if (p.age > PHYSICS.MAX_PROBE_LIFETIME) {
+    if (p.age > PHYSICS.MAX_PROBE_LIFETIME + 1e-6) {
       p.alive = false;
       continue;
     }
@@ -905,8 +906,8 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
   const sim = {
     mode: 'campaign',
     status: 'flying',
-    time: 0,
-    simTime: 0,
+    time: world.time || 0,
+    simTime: world.simTime || 0,
     shotsFired: 0,
     nBodyScale: world.nBodyScale,
     flowCombo: 0,
@@ -920,6 +921,7 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
       y: b.y,
       vx: b.vx,
       vy: b.vy,
+      currentMass: b.type === BODY_TYPES.PULSAR ? getEffectiveMass(b, world.simTime || 0) : b.mass,
       trail: [],
     })),
     emitters: world.emitters.map(e => ({ ...e })),

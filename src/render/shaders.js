@@ -862,7 +862,6 @@ layout(location = 2) in vec4 aColor;
 uniform vec2 uResolution;
 uniform vec2 uCamPos;
 uniform float uCamZoom;
-uniform float uDpr;
 
 out vec4 vColor;
 out float vSize;
@@ -872,7 +871,7 @@ void main() {
   vec2 ndc = screenPx / (uResolution * 0.5);
   ndc.y = -ndc.y;
   gl_Position = vec4(ndc, 0.0, 1.0);
-  float ps = clamp(aSize * uCamZoom * uDpr, 1.5, 72.0);
+  float ps = clamp(aSize * uCamZoom, 1.5, 72.0);
   gl_PointSize = ps;
   vColor = aColor;
   vSize = ps;

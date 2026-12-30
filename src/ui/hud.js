@@ -40,6 +40,8 @@ export class HudController {
       btnGrid: document.getElementById('btn-grid'),
       btnMute: document.getElementById('btn-mute'),
       btnPause: document.getElementById('btn-pause'),
+      btnPrevLevel: document.getElementById('btn-prev-level'),
+      btnNextLevel: document.getElementById('btn-next-level'),
       btnFlowStream: document.getElementById('btn-flow-stream'),
       btnFx: document.getElementById('btn-fx'),
       fxPopover: document.getElementById('fx-popover'),
@@ -109,7 +111,7 @@ export class HudController {
     document.getElementById('btn-start-drift').addEventListener('click', () => {
       this.app.audio.unlock();
       this.dismissTitle();
-      this.app.startCosmicDrift(this.app.driftState.streak || 1, true);
+      this.app.startCosmicDrift(null, true);
     });
 
     document.getElementById('btn-start-sandbox').addEventListener('click', () => {
@@ -125,7 +127,7 @@ export class HudController {
 
     this.el.tabDrift.addEventListener('click', () => {
       this.app.audio.unlock();
-      this.app.startCosmicDrift(this.app.driftState.streak || 1, true);
+      this.app.startCosmicDrift(null, true);
     });
 
     this.el.tabSandbox.addEventListener('click', () => {
@@ -324,6 +326,18 @@ export class HudController {
     this.el.btnPause.textContent = this.app.paused ? 'Resume' : 'Pause';
     this.el.btnFlowStream.classList.toggle('active', Boolean(w.continuousFlow));
 
+    if (isCampaign) {
+      this.el.btnPrevLevel.disabled = this.app.currentLevelIndex <= 0;
+      this.el.btnNextLevel.disabled = this.app.currentLevelIndex >= CAMPAIGN_LEVELS.length - 1;
+      this.el.btnPrevLevel.title = 'Previous Sector';
+      this.el.btnNextLevel.title = 'Next Sector';
+    } else if (isDrift) {
+      this.el.btnPrevLevel.disabled = true;
+      this.el.btnNextLevel.disabled = false;
+      this.el.btnPrevLevel.title = 'Unavailable in Endless Cosmic Drift';
+      this.el.btnNextLevel.title = 'Skip to Fresh Constellation (Resets Streak)';
+    }
+
     this.el.selectScale.value = this.app.audio.scaleKey;
     this.el.selectTheme.value = this.app.settings.theme || 'hypernova';
     if (isSandbox) {
@@ -437,7 +451,10 @@ export class HudController {
       }
 
       if (ent.playerPlaced || isSandbox) {
-        bodyEl.appendChild(this._makeDeleteBtn(() => this.app.deleteEntity(ent, 'body')));
+        bodyEl.appendChild(this._makeDeleteBtn(() => {
+          this.app.pushUndoSnapshot();
+          this.app.deleteEntity(ent, 'body');
+        }));
       }
     } else if (kind === 'mirror') {
       this.el.inspTitle.textContent = 'PHASE MIRROR';

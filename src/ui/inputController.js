@@ -9,8 +9,79 @@
  *  - Undo / Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`), Cinema Mode (`H`), Continuous Flow (`L`)
  */
 
-import { BODY_TYPES, PHYSICS } from '../sim/constants.js';
+import {
+  BODY_TYPES,
+  PHYSICS,
+  getAimHandleLengthPx,
+  getAimHandleScreenPos,
+  solveAimFromWorldPoint,
+} from '../sim/constants.js';
 import { computeCircularOrbitVelocity } from '../sim/physics.js';
+
+export const NODE_CLEARANCE = {
+  EMITTER_BEACON_MIN_DIST: 60,
+  SOLID_BODY_PADDING: 14,
+};
+
+/**
+ * Pure placement & drag clearance validator for Gravity Wells / Antigravity Repulsors.
+ * Enforced in Campaign & Cosmic Drift; Architect Sandbox remains unrestricted.
+ */
+export function validateNodePlacement(world, wx, wy, nodeRadius = 24, ignoreBodyId = null) {
+  if (!world || world.mode === 'sandbox') {
+    return { valid: true, reason: null, blocker: null };
+  }
+
+  for (const em of (world.emitters || [])) {
+    const d = Math.hypot(wx - em.x, wy - em.y);
+    if (d < NODE_CLEARANCE.EMITTER_BEACON_MIN_DIST) {
+      return {
+        valid: false,
+        reason: 'TOO CLOSE TO EMITTER',
+        blocker: { x: em.x, y: em.y, minDist: NODE_CLEARANCE.EMITTER_BEACON_MIN_DIST },
+      };
+    }
+  }
+
+  for (const bc of (world.beacons || [])) {
+    const d = Math.hypot(wx - bc.x, wy - bc.y);
+    if (d < NODE_CLEARANCE.EMITTER_BEACON_MIN_DIST) {
+      return {
+        valid: false,
+        reason: 'TOO CLOSE TO BEACON',
+        blocker: { x: bc.x, y: bc.y, minDist: NODE_CLEARANCE.EMITTER_BEACON_MIN_DIST },
+      };
+    }
+  }
+
+  for (const b of (world.bodies || [])) {
+    if (b.id === ignoreBodyId || b.passThrough) continue;
+    const minDist = b.radius + nodeRadius + NODE_CLEARANCE.SOLID_BODY_PADDING;
+    if (Math.hypot(wx - b.x, wy - b.y) < minDist) {
+      return {
+        valid: false,
+        reason: 'OVERLAPS CELESTIAL BODY',
+        blocker: { x: b.x, y: b.y, minDist },
+      };
+    }
+  }
+
+  return { valid: true, reason: null, blocker: null };
+}
+
+/**
+ * Pure delete permission guard.
+ * Campaign & Cosmic Drift: ONLY playerPlaced bodies may be deleted.
+ * Architect Sandbox: any entity (except the last remaining emitter).
+ */
+export function canDeleteWorldEntity(world, entity, kind) {
+  if (!world || !entity) return false;
+  if (world.mode === 'sandbox') {
+    if (kind === 'emitter') return (world.emitters?.length || 0) > 1;
+    return true;
+  }
+  return kind === 'body' && Boolean(entity.playerPlaced);
+}
 
 export class InputController {
   constructor(canvas, app) {
@@ -23,11 +94,12 @@ export class InputController {
     this.dragOffsetY = 0;
     this.panStartScreen = { x: 0, y: 0 };
     this.panStartCam = { x: 0, y: 0 };
-    this.spacePressed = false;
     this.pointerWorld = { x: 0, y: 0 };
     this.pointerScreen = { x: 0, y: 0 };
     this.pendingWormholeFirst = null;
     this._didMutateDuringDrag = false;
+    this._lastValidDragPos = null;
+    this._dragWasInvalid = false;
 
     this._bindEvents();
   }
@@ -62,7 +134,6 @@ export class InputController {
       this._onRightClick(e);
     });
     window.addEventListener('keydown', (e) => this._onKeyDown(e));
-    window.addEventListener('keyup', (e) => this._onKeyUp(e));
   }
 
   _hitTest(wx, wy, sx, sy) {
@@ -72,15 +143,12 @@ export class InputController {
     // 1. Emitter Aim Handles (highest priority!)
     for (const em of world.emitters) {
       const s = this.worldToScreen(em.x, em.y);
-      const speedNorm = (em.speed - PHYSICS.MIN_LAUNCH_SPEED) / (PHYSICS.MAX_LAUNCH_SPEED - PHYSICS.MIN_LAUNCH_SPEED);
-      const handleLen = (48 + speedNorm * 72) * Math.min(1.2, Math.max(0.7, this.app.camera.zoom));
-      const hx = s.x + Math.cos(em.angle) * handleLen;
-      const hy = s.y + Math.sin(em.angle) * handleLen;
+      const handle = getAimHandleScreenPos(em, s, this.app.camera.zoom);
       const rect = this.canvas.getBoundingClientRect();
       const lx = sx - rect.left;
       const ly = sy - rect.top;
 
-      if (Math.hypot(lx - hx, ly - hy) <= 24) {
+      if (Math.hypot(lx - handle.x, ly - handle.y) <= 24) {
         return { kind: 'aim', target: em };
       }
       if (Math.hypot(lx - s.x, ly - s.y) <= 24) {
@@ -140,7 +208,7 @@ export class InputController {
     this.pointerWorld = w;
     this.pointerScreen = { x: e.clientX, y: e.clientY };
 
-    if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
+    if (e.button === 1) {
       this.dragMode = 'pan';
       this.panStartScreen = { x: e.clientX, y: e.clientY };
       this.panStartCam = { x: this.app.cameraTarget.x, y: this.app.cameraTarget.y };
@@ -152,6 +220,16 @@ export class InputController {
 
     const tool = this.app.uiState.activeTool;
     if (tool && tool !== 'select') {
+      if (tool === 'repulsor' || tool === 'well') {
+        const nodeRadius = tool === 'repulsor' ? 24 : 22;
+        const check = validateNodePlacement(this.app.world, w.x, w.y, nodeRadius);
+        if (!check.valid) {
+          this.app.audio.playUiTick(220);
+          this.app.overlay.addRing(w.x, w.y, 46, '#ff5a6e', 0.35, 2.0);
+          this.app.hud.showToast(check.reason || 'Blocked placement zone', 1600);
+          return;
+        }
+      }
       this.app.pushUndoSnapshot();
       this._placeWithTool(tool, w.x, w.y);
       return;
@@ -168,12 +246,17 @@ export class InputController {
     }
 
     if (hit.kind === 'aim') {
-      this.app.pushUndoSnapshot();
+      const em = hit.target;
+      const handleWorldLen = getAimHandleLengthPx(em, this.app.camera.zoom) / Math.max(this.app.camera.zoom, 1e-6);
+      const handleWx = em.x + Math.cos(em.angle) * handleWorldLen;
+      const handleWy = em.y + Math.sin(em.angle) * handleWorldLen;
       this.dragMode = 'aim';
-      this.dragTarget = hit.target;
-      this.app.uiState.aimingEmitterId = hit.target.id;
-      this.app.selectEntity(hit.target, 'emitter');
-      this._updateAim(w.x, w.y);
+      this.dragTarget = em;
+      this.aimGrabOffsetX = handleWx - w.x;
+      this.aimGrabOffsetY = handleWy - w.y;
+      this._undoPushedForDrag = false;
+      this.app.uiState.aimingEmitterId = em.id;
+      this.app.selectEntity(em, 'emitter');
       return;
     }
 
@@ -182,12 +265,15 @@ export class InputController {
       return;
     }
 
-    this.app.pushUndoSnapshot();
     this.dragMode = hit.kind;
     this.dragTarget = hit.target;
     this.dragOffsetX = hit.target.x - w.x;
     this.dragOffsetY = hit.target.y - w.y;
+    this._undoPushedForDrag = false;
     this._didMutateDuringDrag = false;
+    this._lastValidDragPos = { x: hit.target.x, y: hit.target.y };
+    this._dragWasInvalid = false;
+    this.app.uiState.dragInvalidPreview = null;
     this.app.selectEntity(hit.target, hit.kind);
     this.app.audio.playUiTick(540);
   }
@@ -209,13 +295,55 @@ export class InputController {
     }
 
     if (this.dragMode === 'aim' && this.dragTarget) {
-      this._updateAim(w.x, w.y);
+      if (!this._undoPushedForDrag) {
+        this.app.pushUndoSnapshot();
+        this._undoPushedForDrag = true;
+      }
+      this._updateAim(w.x + (this.aimGrabOffsetX || 0), w.y + (this.aimGrabOffsetY || 0));
       return;
     }
 
     if (this.dragMode && this.dragTarget) {
-      this.dragTarget.x = w.x + this.dragOffsetX;
-      this.dragTarget.y = w.y + this.dragOffsetY;
+      const nx = w.x + this.dragOffsetX;
+      const ny = w.y + this.dragOffsetY;
+      if (this.dragMode === 'body' && this.app.world.mode !== 'sandbox') {
+        const check = validateNodePlacement(
+          this.app.world,
+          nx,
+          ny,
+          this.dragTarget.radius || 24,
+          this.dragTarget.id
+        );
+        if (!check.valid) {
+          this._dragWasInvalid = true;
+          this.app.uiState.dragInvalidPreview = {
+            x: nx,
+            y: ny,
+            radius: this.dragTarget.radius || 24,
+            invalid: true,
+            reason: check.reason,
+            blocker: check.blocker,
+          };
+          // Keep node clamped at last valid position while showing forbidden feedback
+          if (this._lastValidDragPos) {
+            this.dragTarget.x = this._lastValidDragPos.x;
+            this.dragTarget.y = this._lastValidDragPos.y;
+            this.dragTarget.initX = this._lastValidDragPos.x;
+            this.dragTarget.initY = this._lastValidDragPos.y;
+          }
+          return;
+        }
+        this._dragWasInvalid = false;
+        this.app.uiState.dragInvalidPreview = null;
+        this._lastValidDragPos = { x: nx, y: ny };
+      }
+
+      if (!this._undoPushedForDrag) {
+        this.app.pushUndoSnapshot();
+        this._undoPushedForDrag = true;
+      }
+      this.dragTarget.x = nx;
+      this.dragTarget.y = ny;
       if (this.dragMode === 'body') {
         this.dragTarget.initX = this.dragTarget.x;
         this.dragTarget.initY = this.dragTarget.y;
@@ -239,7 +367,7 @@ export class InputController {
     if (hit && hit.kind !== 'body_readonly') {
       this.canvas.style.cursor = hit.kind === 'aim' ? 'crosshair' : 'grab';
     } else {
-      this.canvas.style.cursor = this.spacePressed ? 'grab' : 'default';
+      this.canvas.style.cursor = 'default';
     }
   }
 
@@ -247,6 +375,18 @@ export class InputController {
     if (this.dragMode === 'aim') {
       this.app.uiState.aimingEmitterId = null;
     }
+    if (this.dragMode === 'body' && this._dragWasInvalid && this.dragTarget && this._lastValidDragPos) {
+      this.dragTarget.x = this._lastValidDragPos.x;
+      this.dragTarget.y = this._lastValidDragPos.y;
+      this.dragTarget.initX = this._lastValidDragPos.x;
+      this.dragTarget.initY = this._lastValidDragPos.y;
+      this.app.audio.playUiTick(220);
+      this.app.overlay.addRing(this.dragTarget.x, this.dragTarget.y, 44, '#ff5a6e', 0.35, 1.8);
+      this.app.onWorldEdited();
+    }
+    this.app.uiState.dragInvalidPreview = null;
+    this._dragWasInvalid = false;
+    this._lastValidDragPos = null;
     this.dragMode = null;
     this.dragTarget = null;
     this.canvas.style.cursor = 'default';
@@ -254,13 +394,10 @@ export class InputController {
 
   _updateAim(wx, wy) {
     const em = this.dragTarget;
-    const dx = wx - em.x;
-    const dy = wy - em.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > 6) {
-      em.angle = Math.atan2(dy, dx);
-      const norm = Math.max(0, Math.min(1, (dist - 36) / 140));
-      em.speed = em.minSpeed + norm * (em.maxSpeed - em.minSpeed);
+    const solved = solveAimFromWorldPoint(em, wx, wy, this.app.camera.zoom);
+    if (solved) {
+      em.angle = solved.angle;
+      em.speed = solved.speed;
       this.app.onWorldEdited();
     }
   }
@@ -318,7 +455,7 @@ export class InputController {
     }
     const w = this.screenToWorld(e.clientX, e.clientY);
     const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
-    if (hit && (hit.target.playerPlaced || this.app.world.mode === 'sandbox')) {
+    if (hit && canDeleteWorldEntity(this.app.world, hit.target, hit.kind)) {
       this.app.pushUndoSnapshot();
       this.app.deleteEntity(hit.target, hit.kind);
     }
@@ -327,10 +464,20 @@ export class InputController {
   _buildPlacementPreview(tool, wx, wy) {
     const world = this.app.world;
     switch (tool) {
-      case 'repulsor':
-        return { x: wx, y: wy, radius: 24, color: '#38f5c7', label: 'PLACE ANTIGRAVITY REPULSOR' };
-      case 'well':
-        return { x: wx, y: wy, radius: 22, color: '#5ca8ff', label: 'PLACE GRAVITY WELL' };
+      case 'repulsor': {
+        const check = validateNodePlacement(world, wx, wy, 24);
+        return {
+          x: wx, y: wy, radius: 24, color: '#38f5c7', label: 'PLACE ANTIGRAVITY REPULSOR',
+          invalid: !check.valid, reason: check.reason, blocker: check.blocker,
+        };
+      }
+      case 'well': {
+        const check = validateNodePlacement(world, wx, wy, 22);
+        return {
+          x: wx, y: wy, radius: 22, color: '#5ca8ff', label: 'PLACE GRAVITY WELL',
+          invalid: !check.valid, reason: check.reason, blocker: check.blocker,
+        };
+      }
       case 'star':
         return { x: wx, y: wy, radius: 34, color: '#ffcb6b', label: 'SPAWN STAR' };
       case 'blackhole':
@@ -571,8 +718,12 @@ export class InputController {
       this.app.setActiveTool('select');
       this.app.hud.closeModals();
     } else if ((key === 'delete' || key === 'backspace') && this.app.uiState.selectedEntity) {
-      this.app.pushUndoSnapshot();
-      this.app.deleteEntity(this.app.uiState.selectedEntity, this.app.uiState.selectedKind);
+      const ent = this.app.uiState.selectedEntity;
+      const kind = this.app.uiState.selectedKind;
+      if (canDeleteWorldEntity(this.app.world, ent, kind)) {
+        this.app.pushUndoSnapshot();
+        this.app.deleteEntity(ent, kind);
+      }
     } else if (key === 'arrowleft' || key === 'arrowright') {
       const em = this.app.world.emitters[0];
       if (!em) return;
@@ -588,9 +739,5 @@ export class InputController {
     } else if (key === '?') {
       this.app.hud.toggleHelpModal();
     }
-  }
-
-  _onKeyUp(e) {
-    if (e.code === 'Space') this.spacePressed = false;
   }
 }
