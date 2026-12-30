@@ -135,6 +135,9 @@ export function createWorldFromConfig(config) {
     halfWidth: m.halfWidth ?? 58,
     movable: Boolean(m.movable),
     noteIndex: m.noteIndex ?? (idx + 3) % 8,
+    // Resonant mirror: when `required`, the sector only completes once a probe has reflected off it
+    required: Boolean(m.required),
+    struck: false,
     flashTime: 0,
   }));
 
@@ -167,6 +170,7 @@ export function createWorldFromConfig(config) {
     hint: config.hint || '',
     mode: config.mode || 'campaign', // 'campaign' | 'sandbox' | 'drift'
     parNodes: config.parNodes ?? 2,
+    parShots: config.parShots ?? 3,
     inventory: {
       well: config.inventory?.well ?? 0,
       repulsor: config.inventory?.repulsor ?? 0,
@@ -245,7 +249,10 @@ export function resetFlight(world, preserveGhost = true) {
   }
   for (const wh of world.wormholes) wh.flashTime = 0;
   for (const sp of world.splitters) sp.flashTime = 0;
-  for (const m of world.mirrors) m.flashTime = 0;
+  for (const m of world.mirrors) {
+    m.flashTime = 0;
+    m.struck = false;
+  }
 
   world.probes = [];
   world.constellationLinks = [];
@@ -596,6 +603,7 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
           p.mirrorCooldowns[m.id] = PHYSICS.MIRROR_COOLDOWN;
           p.hueShift = (p.hueShift + 0.16) % 0.45;
           m.flashTime = 0.72;
+          m.struck = true;
 
           // Record exact corner vertex so plasma ribbon reflects crisply
           p.trail.push({ x: ix, y: iy, speed: newSpd, antigrav: 0, age: p.age });
@@ -867,8 +875,9 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
   if ((world.mode === 'campaign' || world.mode === 'drift') && world.status === 'flying') {
     const allBeaconsLit = world.beacons.length > 0 && world.beacons.every(b => b.ignited);
     const allRequiredGates = world.gates.every(g => !g.required || g.triggered);
+    const allRequiredMirrors = world.mirrors.every(m => !m.required || m.struck);
 
-    if (allBeaconsLit && allRequiredGates) {
+    if (allBeaconsLit && allRequiredGates && allRequiredMirrors) {
       world.status = 'won';
       world.winTime = world.time;
       if (!isPrediction) world.flowEnergy = 1.0;
@@ -879,6 +888,8 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
       world.status = 'failed';
       if (allBeaconsLit && !allRequiredGates) {
         world.failReason = 'Ignited beacon, but missed a required Harmonic Gate.';
+      } else if (allBeaconsLit && !allRequiredMirrors) {
+        world.failReason = 'Ignited beacon, but missed a required resonant Phase Mirror.';
       } else {
         world.failReason = 'Signal lost before igniting all Solstice Beacons.';
       }
@@ -897,10 +908,20 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
 /**
  * Predict exact future trajectories for all emitters in lockstep with moving/orbiting bodies,
  * breathing pulsars, phase mirrors, wormholes, and splitters!
+ *
+ * `paths[].points` is the on-screen trail, which keeps only its most recent samples. Pass
+ * `{ track: true }` to also get `track`: the first probe's position on every physics step,
+ * from launch (index === step). The Cosmic Drift generator anchors beacons and motes on it.
  */
-export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
+export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS, options = {}) {
   if (!world.emitters || world.emitters.length === 0) {
-    return { paths: [], hitBeacons: new Set(), hitGates: new Set(), hitMotes: new Set(), impacts: [], periapses: [], reflections: [], willWin: false };
+    return {
+      paths: [], hitBeacons: new Set(), hitGates: new Set(), hitMotes: new Set(),
+      impacts: [], periapses: [], reflections: [], events: [],
+      mechanics: { photonSkim: 0, wormholeUsed: 0, mirrorBounce: 0, prismSplit: 0, gatesHit: 0, motesHit: 0 },
+      photonSkim: false, wormholeUsed: false, mirrorBounce: false, prismSplit: false,
+      gatesHit: 0, steps: 0, winStep: -1, willWin: false, track: [],
+    };
   }
 
   const sim = {
@@ -929,7 +950,7 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
     wormholes: world.wormholes.map(w => ({ ...w, flashTime: 0 })),
     splitters: world.splitters.map(s => ({ ...s, flashTime: 0 })),
     gates: world.gates.map(g => ({ ...g, triggered: false, triggerTime: 0 })),
-    mirrors: world.mirrors.map(m => ({ ...m, flashTime: 0 })),
+    mirrors: world.mirrors.map(m => ({ ...m, flashTime: 0, struck: false })),
     winds: world.winds,
     motes: world.motes.map(m => ({ ...m, collected: false, collectTime: 0 })),
     probes: [],
@@ -944,21 +965,70 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
   const impacts = [];
   const periapses = [];
   const reflections = [];
+  // Compact mechanic log of the whole flight (QA Solver v2 verifies required mechanics from this
+  // instead of re-implementing any physics): { type, step, x, y, id }
+  const flightEvents = [];
+  const mechanics = { photonSkim: 0, wormholeUsed: 0, mirrorBounce: 0, prismSplit: 0, gatesHit: 0, motesHit: 0 };
+  let steps = 0;
+  let winStep = -1;
+  const track = [];
+  const leadProbe = options.track ? sim.probes[0] : null;
 
   for (let step = 0; step < maxSteps; step++) {
     events.length = 0;
     stepWorld(sim, PHYSICS.DT, events, { isPrediction: true });
+    steps = step + 1;
+    if (leadProbe && leadProbe.alive) track.push({ x: leadProbe.x, y: leadProbe.y });
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
-      if (ev.type === 'impact' || ev.type === 'event_horizon') {
-        impacts.push({ x: ev.x, y: ev.y, type: ev.type });
-      } else if (ev.type === 'photon_skim') {
-        periapses.push({ x: ev.x, y: ev.y, type: 'photon' });
-      } else if (ev.type === 'mirror') {
-        reflections.push({ x: ev.x, y: ev.y });
+      switch (ev.type) {
+        case 'impact':
+        case 'event_horizon':
+          impacts.push({ x: ev.x, y: ev.y, type: ev.type });
+          flightEvents.push({ type: ev.type, step, x: ev.x, y: ev.y, id: ev.body.id });
+          break;
+        case 'photon_skim':
+          periapses.push({ x: ev.x, y: ev.y, type: 'photon' });
+          mechanics.photonSkim += 1;
+          flightEvents.push({ type: 'photon_skim', step, x: ev.x, y: ev.y, id: ev.body.id });
+          break;
+        case 'mirror':
+          reflections.push({ x: ev.x, y: ev.y });
+          mechanics.mirrorBounce += 1;
+          flightEvents.push({ type: 'mirror', step, x: ev.x, y: ev.y, id: ev.mirror.id });
+          break;
+        case 'wormhole':
+          mechanics.wormholeUsed += 1;
+          flightEvents.push({ type: 'wormhole', step, x: ev.entryX, y: ev.entryY, id: ev.from.id });
+          break;
+        case 'split':
+          mechanics.prismSplit += 1;
+          flightEvents.push({ type: 'split', step, x: ev.x, y: ev.y, id: ev.splitter.id });
+          break;
+        case 'gate':
+          if (ev.firstTime) {
+            mechanics.gatesHit += 1;
+            flightEvents.push({ type: 'gate', step, x: ev.x, y: ev.y, id: ev.gate.id });
+          }
+          break;
+        case 'mote':
+          mechanics.motesHit += 1;
+          flightEvents.push({ type: 'mote', step, x: ev.x, y: ev.y, id: ev.mote.id });
+          break;
+        case 'beacon_ignite':
+          flightEvents.push({ type: 'beacon_ignite', step, x: ev.x, y: ev.y, id: ev.beacon.id });
+          break;
+        case 'escaped':
+          flightEvents.push({ type: 'escaped', step, x: ev.x, y: ev.y, id: null });
+          break;
+        default:
+          break;
       }
     }
-    if (sim.status === 'won') break;
+    if (sim.status === 'won') {
+      winStep = step;
+      break;
+    }
     if (sim.probes.every(p => !p.alive)) break;
   }
 
@@ -978,6 +1048,16 @@ export function predictTrajectory(world, maxSteps = PHYSICS.PREDICT_STEPS) {
     impacts,
     periapses,
     reflections,
+    events: flightEvents,
+    mechanics,
+    photonSkim: mechanics.photonSkim > 0,
+    wormholeUsed: mechanics.wormholeUsed > 0,
+    mirrorBounce: mechanics.mirrorBounce > 0,
+    prismSplit: mechanics.prismSplit > 0,
+    gatesHit: mechanics.gatesHit,
+    steps,
+    winStep,
+    track,
     willWin: sim.status === 'won',
   };
 }
