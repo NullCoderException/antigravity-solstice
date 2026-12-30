@@ -53,18 +53,31 @@ def start_server():
 
 
 def run_solver(port):
+    node_bin = shutil.which("node")
+    solver_mjs = ROOT / "tests" / "solver.mjs"
+    if node_bin and solver_mjs.exists() and not os.environ.get("SOLSTICE_FORCE_CHROME_SOLVER"):
+        res = subprocess.run([node_bin, str(solver_mjs)], capture_output=True, text=True, timeout=180)
+        if res.returncode != 0:
+            print("Node solver failed:", res.stderr[:1200], file=sys.stderr)
+            sys.exit(1)
+        data = json.loads(res.stdout)
+        print(json.dumps(data, indent=2))
+        return data
+
     url = f"http://127.0.0.1:{port}/tests/solver.html"
     cmd = [
         CHROME,
         "--headless=new",
         "--no-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
         "--disable-gpu-sandbox",
         "--no-first-run",
         "--virtual-time-budget=35000",
         "--dump-dom",
         url,
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     if res.returncode != 0:
         print("Chrome solver failed:", res.stderr[:1200], file=sys.stderr)
         sys.exit(1)

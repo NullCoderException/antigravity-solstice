@@ -24,10 +24,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify Chrome & Python
+      - name: Verify Node & Python
         run: |
           python3 --version
-          google-chrome --version
+          node --version
 
       - name: Run Automated Solver & Invariants QA
         run: python3 tests/run_qa.py solver
