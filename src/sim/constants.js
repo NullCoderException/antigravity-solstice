@@ -13,10 +13,10 @@ export const PHYSICS = {
   DEFAULT_SOFTENING: 16,
   /** Softening for player-placed pass-through wells/repulsors */
   NODE_SOFTENING: 24,
-  /** Max probe flight duration before auto-fade (seconds) */
-  MAX_PROBE_LIFETIME: 18,
-  /** Max total simulation steps for predictive trajectory lookahead */
-  PREDICT_STEPS: 840,
+  /** Max probe flight duration before auto-fade (seconds; 960 steps at 120 Hz) */
+  MAX_PROBE_LIFETIME: 8.0,
+  /** Max total simulation steps for predictive trajectory lookahead (matches MAX_PROBE_LIFETIME) */
+  PREDICT_STEPS: 960,
   /** World bounds beyond which probes escape to deep space */
   WORLD_BOUND: 1220,
   /** Wormhole transit cooldown to avoid instant re-entry oscillation */
@@ -119,5 +119,51 @@ export const YOSHIDA = {
 export const STORAGE_KEYS = {
   PROGRESS: 'antigravity_solstice_progress_v2',
   SETTINGS: 'antigravity_solstice_settings_v2',
-  DRIFT: 'antigravity_solstice_drift_v1',
+  DRIFT_V1: 'antigravity_solstice_drift_v1',
+  DRIFT: 'antigravity_solstice_drift_v2',
 };
+
+/** Unified Aim Handle geometry shared by OverlayRenderer, hit-testing & drag inverse */
+export const AIM_HANDLE = {
+  MIN_LEN: 48,
+  SPAN_LEN: 72,
+  MIN_ZOOM_SCALE: 0.7,
+  MAX_ZOOM_SCALE: 1.2,
+};
+
+export function getAimHandleZoomScale(zoom) {
+  return Math.min(AIM_HANDLE.MAX_ZOOM_SCALE, Math.max(AIM_HANDLE.MIN_ZOOM_SCALE, zoom));
+}
+
+export function getAimHandleLengthPx(emitter, zoom) {
+  const minS = emitter.minSpeed ?? PHYSICS.MIN_LAUNCH_SPEED;
+  const maxS = emitter.maxSpeed ?? PHYSICS.MAX_LAUNCH_SPEED;
+  const span = Math.max(1e-6, maxS - minS);
+  const speedNorm = Math.max(0, Math.min(1, (emitter.speed - minS) / span));
+  return (AIM_HANDLE.MIN_LEN + speedNorm * AIM_HANDLE.SPAN_LEN) * getAimHandleZoomScale(zoom);
+}
+
+export function getAimHandleScreenPos(emitter, emitterScreenPos, zoom) {
+  const len = getAimHandleLengthPx(emitter, zoom);
+  return {
+    x: emitterScreenPos.x + Math.cos(emitter.angle) * len,
+    y: emitterScreenPos.y + Math.sin(emitter.angle) * len,
+    len,
+  };
+}
+
+/** Exact inverse of getAimHandleScreenPos: maps a world cursor position to emitter { angle, speed } */
+export function solveAimFromWorldPoint(emitter, wx, wy, zoom) {
+  const dxPx = (wx - emitter.x) * zoom;
+  const dyPx = (wy - emitter.y) * zoom;
+  const distPx = Math.hypot(dxPx, dyPx);
+  if (distPx <= 6) return null;
+  const scale = getAimHandleZoomScale(zoom);
+  const minS = emitter.minSpeed ?? PHYSICS.MIN_LAUNCH_SPEED;
+  const maxS = emitter.maxSpeed ?? PHYSICS.MAX_LAUNCH_SPEED;
+  const norm = Math.max(0, Math.min(1, (distPx / scale - AIM_HANDLE.MIN_LEN) / AIM_HANDLE.SPAN_LEN));
+  return {
+    angle: Math.atan2(dyPx, dxPx),
+    speed: minS + norm * (maxS - minS),
+  };
+}

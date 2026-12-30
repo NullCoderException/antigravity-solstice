@@ -11,7 +11,7 @@ import { generateDriftSector } from '../src/sim/driftGenerator.js';
 
 function testLevel(lvl) {
   const wDefault = createWorldFromConfig(lvl);
-  const defaultPred = predictTrajectory(wDefault, 950);
+  const defaultPred = predictTrajectory(wDefault, PHYSICS.PREDICT_STEPS);
 
   let best = null;
 
@@ -20,7 +20,7 @@ function testLevel(lvl) {
     if (cfgMutator) cfgMutator(w);
     w.emitters[0].angle = angle;
     w.emitters[0].speed = speed;
-    const pred = predictTrajectory(w, 950);
+    const pred = predictTrajectory(w, PHYSICS.PREDICT_STEPS);
     if (pred.willWin) {
       const motesHit = pred.hitMotes.size;
       const totalPts = pred.paths.reduce((a, p) => a + p.points.length, 0);

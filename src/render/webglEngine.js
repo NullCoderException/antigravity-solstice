@@ -213,7 +213,7 @@ export class WebGLEngine {
     this.uTrail = this._getUniforms(this.progTrail, ['uResolution', 'uCamPos', 'uCamZoom', 'uTime']);
 
     this.progParticle = this._linkProgram(PARTICLE_VERT, PARTICLE_FRAG);
-    this.uParticle = this._getUniforms(this.progParticle, ['uResolution', 'uCamPos', 'uCamZoom', 'uDpr']);
+    this.uParticle = this._getUniforms(this.progParticle, ['uResolution', 'uCamPos', 'uCamZoom']);
 
     this.progBright = this._linkProgram(FULLSCREEN_VERT, BRIGHT_FRAG);
     this.uBright = this._getUniforms(this.progBright, ['uScene', 'uThreshold']);
@@ -499,10 +499,8 @@ export class WebGLEngine {
   /** Render the complete multi-pass HDR frame */
   render(world, camera, time) {
     const gl = this.gl;
-    const shakeX = this.shake > 0.05 ? (Math.random() - 0.5) * this.shake : 0;
-    const shakeY = this.shake > 0.05 ? (Math.random() - 0.5) * this.shake : 0;
-    const camX = camera.x + shakeX;
-    const camY = camera.y + shakeY;
+    const camX = camera.x + (camera.shakeX || 0);
+    const camY = camera.y + (camera.shakeY || 0);
     const camZoom = camera.zoom * this.dpr;
     const resW = this.width;
     const resH = this.height;
@@ -829,7 +827,6 @@ export class WebGLEngine {
       gl.uniform2f(this.uParticle.uResolution, resW, resH);
       gl.uniform2f(this.uParticle.uCamPos, camX, camY);
       gl.uniform1f(this.uParticle.uCamZoom, camZoom);
-      gl.uniform1f(this.uParticle.uDpr, this.dpr);
       gl.bindVertexArray(this.particleVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.particleVbo);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, pOut.subarray(0, pCount * 7));

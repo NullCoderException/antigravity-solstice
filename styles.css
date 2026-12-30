@@ -365,9 +365,14 @@ button {
   white-space: nowrap;
 }
 
-.icon-btn:hover {
+.icon-btn:hover:not(:disabled) {
   color: #fff;
   background: rgba(255, 255, 255, 0.11);
+}
+
+.icon-btn:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
 }
 
 .icon-btn.active {

@@ -9,7 +9,7 @@
  *  - Wormhole quantum tethers, aim protractors, movable node mass rings & shockwave rings
  */
 
-import { BODY_TYPES, WORMHOLE_COLORS, PHYSICS } from '../sim/constants.js';
+import { BODY_TYPES, WORMHOLE_COLORS, getAimHandleScreenPos } from '../sim/constants.js';
 
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
 
@@ -62,9 +62,11 @@ export class OverlayRenderer {
   }
 
   worldToScreen(wx, wy, camera) {
+    const camX = camera.x + (camera.shakeX || 0);
+    const camY = camera.y + (camera.shakeY || 0);
     return {
-      x: this.cssWidth * 0.5 + (wx - camera.x) * camera.zoom,
-      y: this.cssHeight * 0.5 + (wy - camera.y) * camera.zoom,
+      x: this.cssWidth * 0.5 + (wx - camX) * camera.zoom,
+      y: this.cssHeight * 0.5 + (wy - camY) * camera.zoom,
     };
   }
 
@@ -120,9 +122,12 @@ export class OverlayRenderer {
       this._drawEmitterControls(ctx, world, camera, w2s, uiState, time);
     }
 
-    // 10. Sandbox / Inventory Placement Preview
+    // 10. Sandbox / Inventory Placement Preview & Forbidden Drag Zone Feedback
     if (uiState.placementPreview && !uiState.cinemaMode) {
       this._drawPlacementPreview(ctx, uiState.placementPreview, camera, w2s);
+    }
+    if (uiState.dragInvalidPreview && !uiState.cinemaMode) {
+      this._drawPlacementPreview(ctx, uiState.dragInvalidPreview, camera, w2s);
     }
 
     // 11. Expanding Shockwave Rings & Floating Telemetry Callouts
@@ -548,10 +553,9 @@ export class OverlayRenderer {
   _drawEmitterControls(ctx, world, camera, w2s, uiState, time) {
     for (const em of world.emitters) {
       const s = w2s(em.x, em.y);
-      const speedNorm = (em.speed - PHYSICS.MIN_LAUNCH_SPEED) / (PHYSICS.MAX_LAUNCH_SPEED - PHYSICS.MIN_LAUNCH_SPEED);
-      const handleLen = (48 + speedNorm * 72) * Math.min(1.2, Math.max(0.7, camera.zoom));
-      const hx = s.x + Math.cos(em.angle) * handleLen;
-      const hy = s.y + Math.sin(em.angle) * handleLen;
+      const handle = getAimHandleScreenPos(em, s, camera.zoom);
+      const hx = handle.x;
+      const hy = handle.y;
       const isAiming = uiState.aimingEmitterId === em.id;
 
       ctx.save();
@@ -591,15 +595,49 @@ export class OverlayRenderer {
 
   _drawPlacementPreview(ctx, preview, camera, w2s) {
     const s = w2s(preview.x, preview.y);
+    const invalid = Boolean(preview.invalid);
+    const color = invalid ? '#ff5a6e' : (preview.color || '#38f5c7');
+    const rPx = (preview.radius || 24) * camera.zoom;
+
     ctx.save();
-    ctx.strokeStyle = preview.color || '#38f5c7';
-    ctx.lineWidth = 1.6;
+    if (invalid && preview.blocker) {
+      const bs = w2s(preview.blocker.x, preview.blocker.y);
+      const br = preview.blocker.minDist * camera.zoom;
+      ctx.strokeStyle = 'rgba(255, 90, 110, 0.55)';
+      ctx.fillStyle = 'rgba(255, 76, 102, 0.08)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 5]);
+      ctx.beginPath();
+      ctx.arc(bs.x, bs.y, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (invalid) {
+      ctx.fillStyle = 'rgba(255, 76, 102, 0.16)';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, rPx, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = invalid ? 2.2 : 1.6;
     ctx.setLineDash([5, 5]);
     ctx.beginPath();
-    ctx.arc(s.x, s.y, (preview.radius || 24) * camera.zoom, 0, Math.PI * 2);
+    ctx.arc(s.x, s.y, rPx, 0, Math.PI * 2);
     ctx.stroke();
 
-    if (preview.orbitHost) {
+    if (invalid) {
+      ctx.setLineDash([]);
+      const xr = Math.min(9, Math.max(5, rPx * 0.35));
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(s.x - xr, s.y - xr); ctx.lineTo(s.x + xr, s.y + xr);
+      ctx.moveTo(s.x + xr, s.y - xr); ctx.lineTo(s.x - xr, s.y + xr);
+      ctx.stroke();
+    }
+
+    if (!invalid && preview.orbitHost) {
       const hc = w2s(preview.orbitHost.x, preview.orbitHost.y);
       const orbitR = Math.hypot(preview.x - preview.orbitHost.x, preview.y - preview.orbitHost.y) * camera.zoom;
       ctx.strokeStyle = 'rgba(130, 210, 255, 0.34)';
@@ -611,9 +649,10 @@ export class OverlayRenderer {
 
     ctx.setLineDash([]);
     ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillStyle = preview.color || '#38f5c7';
+    ctx.fillStyle = color;
     ctx.textAlign = 'center';
-    ctx.fillText(preview.label || 'CLICK TO PLACE', s.x, s.y - (preview.radius || 24) * camera.zoom - 10);
+    const text = invalid ? (preview.reason || 'BLOCKED ZONE') : (preview.label || 'CLICK TO PLACE');
+    ctx.fillText(text, s.x, s.y - rPx - 10);
     ctx.restore();
   }
 
