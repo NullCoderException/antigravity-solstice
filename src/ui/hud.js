@@ -490,7 +490,7 @@ export class HudController {
       ));
       bodyEl.appendChild(this._makeSlider(
         'Launch Speed',
-        ent.speed, PHYSICS.MIN_LAUNCH_SPEED, PHYSICS.MAX_LAUNCH_SPEED, 2,
+        ent.speed, ent.minSpeed ?? PHYSICS.MIN_LAUNCH_SPEED, ent.maxSpeed ?? PHYSICS.MAX_LAUNCH_SPEED, 2,
         (v) => `${Math.round(v)} u/s`,
         (v) => {
           ent.speed = v;

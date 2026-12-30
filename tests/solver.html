@@ -1,12 +1,21 @@
 <!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><title>Solstice v2.3 Physics, 18-Level Campaign &amp; Cosmic Drift Verifier</title></head>
+<head><meta charset="UTF-8"><title>Solstice Solver v2 — Campaign, Stability &amp; Cosmic Drift QA Gate</title></head>
 <body>
+<h1 id="verdict">RUNNING...</h1>
 <pre id="output">RUNNING...</pre>
 <script type="module">
-import { runAllChecks } from './solver.mjs';
-
-const results = runAllChecks();
+let results;
+try {
+  const { runAllChecks } = await import('./solver.mjs');
+  results = runAllChecks();
+} catch (err) {
+  results = { ok: false, failures: [`solver crashed: ${err?.stack || err}`] };
+}
+const s = results.summary;
+document.getElementById('verdict').textContent = results.ok
+  ? `PASS — ${s.levelsPassed}/${s.levelsTotal} sectors, ${s.driftSolvable}/${s.driftSeeds} Drift seeds, ${(results.timingMs.total / 1000).toFixed(1)} s`
+  : `FAIL — ${results.failures.length} failed check(s)`;
 document.getElementById('output').textContent = JSON.stringify(results, null, 2);
 window.__VERIFY_DONE__ = results;
 </script>
