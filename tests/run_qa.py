@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 import re
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -14,7 +15,24 @@ import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+def find_chrome():
+    candidates = [
+        os.environ.get("CHROME_BIN"),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        shutil.which("google-chrome"),
+        shutil.which("google-chrome-stable"),
+        shutil.which("chromium"),
+        shutil.which("chromium-browser"),
+    ]
+    for path in candidates:
+        if path and Path(path).exists():
+            return path
+    return candidates[1]
+
+
+CHROME = find_chrome()
 OUT_DIR = Path("/tmp/solstice_qa")
 
 
@@ -39,6 +57,7 @@ def run_solver(port):
     cmd = [
         CHROME,
         "--headless=new",
+        "--no-sandbox",
         "--disable-gpu-sandbox",
         "--no-first-run",
         "--virtual-time-budget=35000",
