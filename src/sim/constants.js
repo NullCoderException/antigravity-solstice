@@ -417,6 +417,29 @@ export function solveAimFromWorldPoint(emitter, wx, wy, zoom) {
   };
 }
 
+/** Aim handle vector in zoom-independent px: the anchor for relative drag-anywhere aiming */
+export function getAimHandleAnchor(emitter, zoom) {
+  const len = getAimHandleLengthPx(emitter, zoom) / getAimHandleZoomScale(zoom);
+  return { x: Math.cos(emitter.angle) * len, y: Math.sin(emitter.angle) * len };
+}
+
+/**
+ * World position of an invisible aim handle that was at `anchor` when the drag began and has since
+ * moved by (dxPx, dyPx) on screen. A zero delta round-trips to the emitter's exact angle & speed.
+ */
+export function getRelativeAimPoint(emitter, anchor, dxPx, dyPx, zoom) {
+  const scale = getAimHandleZoomScale(zoom);
+  return {
+    x: emitter.x + (anchor.x * scale + dxPx) / zoom,
+    y: emitter.y + (anchor.y * scale + dyPx) / zoom,
+  };
+}
+
+/** Launch angle as shown to the player: counter-clockwise degrees within -180..180 */
+export function getAimAngleDeg(angle) {
+  return (-Math.atan2(Math.sin(angle), Math.cos(angle)) * 180) / Math.PI;
+}
+
 /** Mass-ring knob geometry shared by OverlayRenderer & InputController */
 export const MASS_RING = {
   START: -Math.PI * 0.5,

@@ -24,7 +24,7 @@
           <path d="M32 4 L35.5 28.5 L60 32 L35.5 35.5 L32 60 L28.5 35.5 L4 32 L28.5 28.5 Z" fill="#ffe394"/>
         </svg>
       </div>
-      <div class="title-eyebrow">ANTIGRAVITY ORIGINAL · v2.5 HARMONIC FOCUS EDITION</div>
+      <div class="title-eyebrow">ANTIGRAVITY ORIGINAL · v2.6 FEEL &amp; FLOW EDITION</div>
       <h1 class="title-heading">ANTIGRAVITY <span class="title-slash">//</span> SOLSTICE</h1>
       <p class="title-subtitle">
         Sculpt gravity, negative-mass antigravity, phase mirrors, and breathing pulsars to weave
@@ -62,7 +62,11 @@
     </button>
 
     <!-- Frameless diegetic objective pips (display only) -->
-    <div id="hud-pips" class="hud-pips" role="img" aria-label="Sector objectives"></div>
+    <div class="hud-center">
+      <div id="hud-pips" class="hud-pips" role="img" aria-label="Sector objectives"></div>
+      <!-- Harmonic Focus chord: mote 1 · mote 2 · mote 3 · gate / mirror · beacon warmth -->
+      <div id="chord-meter" class="chord-meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    </div>
 
     <div class="hud-corner">
       <button id="btn-mute" class="round-btn" title="Toggle Audio (M)" aria-label="Toggle audio">♪</button>
@@ -88,7 +92,8 @@
       <button id="btn-undo" class="dock-icon hidden" title="Undo Last Edit (⌘Z)" aria-label="Undo last edit"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5L4 9l4 4"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11h-3"/></svg></button>
       <button id="btn-launch" class="btn-launch"><span id="launch-label">LAUNCH</span> <kbd id="launch-key">SPACE</kbd></button>
       <button id="btn-sb-clear" class="dock-icon dock-text hidden" title="Clear Active Trails">Clear</button>
-      <button id="btn-hint" class="dock-icon" title="Show Sector Hint" aria-label="Show sector hint">?</button>
+      <button id="btn-aim-tune" class="dock-icon" title="Aim Tune: Angle &amp; Velocity" aria-label="Aim tune: angle and velocity" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8.4"/><circle cx="12" cy="12" r="3.4"/></svg></button>
+      <button id="btn-hint" class="dock-icon" title="Pin Sector Hint" aria-label="Pin sector hint" aria-pressed="false">?</button>
       <button id="btn-next-level" class="dock-icon" title="Next Sector" aria-label="Next sector">›</button>
     </div>
   </footer>
@@ -313,10 +318,11 @@
         <div class="help-col">
           <h3>Flight &amp; Sculpting</h3>
           <ul>
-            <li><strong>Drag Aim Handle</strong> — Set launch angle &amp; velocity</li>
+            <li><strong>Drag anywhere on empty space</strong> (or drag the golden handle) to steer angle &amp; speed; <strong>right-drag / middle-drag</strong> to pan</li>
+            <li><strong>◎ Aim Tune</strong> — Pin the Angle &amp; Velocity sliders open · <strong>?</strong> pins the sector hint</li>
             <li><strong>Drag Nodes</strong> — Move Gravity Wells &amp; Antigravity live (plus Phase Mirrors &amp; bodies in Architect Sandbox)</li>
             <li><strong>Drag the Ring Knob</strong> or <strong>Scroll over Node</strong> — Tune mass (scroll also rotates Phase Mirrors in Architect Sandbox)</li>
-            <li><strong>Scroll / Drag Space</strong> — Zoom &amp; pan observatory camera</li>
+            <li><strong>Scroll</strong> — Zoom camera · <kbd>F</kbd> Fit view · two-finger drag pans on touch · left-drag space pans in Architect Sandbox</li>
             <li><strong>Right-Click Node</strong> — Remove placed node back to inventory</li>
           </ul>
         </div>

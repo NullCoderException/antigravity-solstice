@@ -1302,6 +1302,7 @@ export function analyzeHarmonicFocus(world, prediction, options = {}) {
     beaconProximities: [],
     beaconFocus: 0,
     chordStrength: 0,
+    voiceLevels: [0, 0, 0, 0, 0],
     alignedIds: [],
   };
   if (!world || !prediction || !Array.isArray(prediction.paths) || prediction.paths.length === 0) {
@@ -1437,7 +1438,16 @@ export function analyzeHarmonicFocus(world, prediction, options = {}) {
   }
   const beaconFocus = beacons.length > 0 ? beaconSum / beacons.length : 0;
 
-  // 4. Overall smooth blended chord resonance (0..1)
+  // 4. The five chord voices, shared 1:1 by the synth and the visual chord meter:
+  //    three closest motes (descending, so the chord builds from the root), mechanics, beacons
+  const [m0 = 0, m1 = 0, m2 = 0] = [...moteLevels].sort((a, b) => b - a);
+  const mechCount = mechanicLevels.length;
+  const mechLevel = mechCount > 0
+    ? 0.5 * Math.max(...mechanicLevels) + 0.5 * (mechanicLevels.reduce((a, b) => a + b, 0) / mechCount)
+    : 0;
+  const voiceLevels = [m0, m1, m2, mechLevel, beaconFocus];
+
+  // 5. Overall smooth blended chord resonance (0..1)
   let weightSum = 0;
   let scoreSum = 0;
   if (moteLevels.length > 0) {
@@ -1466,6 +1476,7 @@ export function analyzeHarmonicFocus(world, prediction, options = {}) {
     beaconProximities,
     beaconFocus,
     chordStrength,
+    voiceLevels,
     alignedIds,
   };
 }

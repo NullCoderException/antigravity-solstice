@@ -1,5 +1,5 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Retina 2D Vector Telemetry & Interactive Overlay Layer (v2.3)
+ * ANTIGRAVITY: SOLSTICE — Retina 2D Vector Telemetry & Interactive Overlay Layer (v2.6)
  *
  * Draws razor-sharp aerospace & sacred-geometry instrumentation over the WebGL2 canvas:
  *  - Persistent Constellation Memory arcs connecting ignited beacons, gates & motes
@@ -7,6 +7,7 @@
  *  - Tapered predictive trajectory (bright launch, whispered finish) & Stargazer short preview
  *  - Launch affordances: photon-sphere band, pulsar envelope, orbital preview loops
  *  - Harmonic Gates with resonant vibrating strings and musical degree markers
+ *  - Sympathetic shimmers on the motes, gates, mirrors & beacons sounding in the Harmonic Focus chord
  *  - Wormhole quantum tethers, aim protractors, movable node mass rings & shockwave rings
  */
 
@@ -15,6 +16,7 @@ import {
   PHYSICS,
   PREVIEW,
   WORMHOLE_COLORS,
+  getAimAngleDeg,
   getAimHandleScreenPos,
   getMassKnob,
   getMassRingRadiusPx,
@@ -29,6 +31,11 @@ import {
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
 /** Matches the photon-skim band in physics.js */
 const PHOTON_SPHERE_RATIO = 2.55;
+
+/** Chord levels below this stay dark; shimmers grow from zero above it so nothing ever pops in */
+const SHIMMER_FLOOR = 0.06;
+const shimmerStrength = (level, activity) =>
+  Math.max(0, Math.min(1, level * activity) - SHIMMER_FLOOR) / (1 - SHIMMER_FLOOR);
 
 const smooth01 = (t) => {
   const c = Math.max(0, Math.min(1, t));
@@ -104,7 +111,7 @@ export class OverlayRenderer {
     };
   }
 
-  render(world, camera, prediction, uiState, time, harmonicFocus = null) {
+  render(world, camera, prediction, uiState, time, harmonicFocus = null, focus = null, sculptActivity = 0) {
     const ctx = this.ctx;
     const hf = Math.max(0, Math.min(1, harmonicFocus ?? uiState?.harmonicFocus ?? 0));
     ctx.save();
@@ -140,6 +147,11 @@ export class OverlayRenderer {
         this._drawPulsarEnvelopes(ctx, world, camera, w2s, time);
         this._drawOrbitPreviews(ctx, world, camera, w2s, time);
       }
+    }
+
+    // 4c. Targets glow in sympathy with the note they add to the building chord
+    if (focus && sculptActivity > SHIMMER_FLOOR && !uiState.hidePrediction && !uiState.titleOpen && !uiState.cinemaMode) {
+      this._drawSympatheticShimmers(ctx, world, camera, w2s, focus, sculptActivity, time);
     }
 
     // 5. Previous Shot Ghost Trail & Closest-Approach Near-Miss Marker
@@ -523,6 +535,102 @@ export class OverlayRenderer {
       }
       ctx.restore();
     }
+  }
+
+  /**
+   * Continuous glows scaled by each target's own chord level. The levels are already Stargazer-cut
+   * and beacons plateau outside their capture radius, so nothing here can reveal a hit.
+   */
+  _drawSympatheticShimmers(ctx, world, camera, w2s, focus, activity, time) {
+    const { zoom } = camera;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+
+    for (const bp of focus.beaconProximities) {
+      const v = shimmerStrength(bp.level, activity);
+      const bc = v > 0 && world.beacons.find(b => b.id === bp.id);
+      if (!bc || bc.ignited) continue;
+      const breath = 0.5 + 0.5 * Math.sin(time * 1.9 + (bc.pulsePhase || 0));
+      const s = w2s(bc.x, bc.y);
+      const r = bc.radius * zoom;
+      const outer = r * (2.3 + 0.35 * v + 0.12 * breath);
+      const a = v * (0.26 + 0.08 * breath);
+      const glow = ctx.createRadialGradient(s.x, s.y, r * 0.7, s.x, s.y, outer);
+      glow.addColorStop(0, 'rgba(255, 206, 120, 0)');
+      glow.addColorStop(0.32, `rgba(255, 214, 138, ${a.toFixed(3)})`);
+      glow.addColorStop(1, 'rgba(255, 176, 96, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, outer, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const gp of focus.mechanicProximities) {
+      const v = shimmerStrength(gp.level, activity);
+      const isMirror = gp.kind === 'mirror';
+      const m = v > 0 && (isMirror ? world.mirrors : world.gates).find(o => o.id === gp.id);
+      if (!m) continue;
+      const breath = 0.5 + 0.5 * Math.sin(time * 2.4 + m.x * 0.01);
+      const px = -Math.sin(m.angle) * m.halfWidth;
+      const py = Math.cos(m.angle) * m.halfWidth;
+      const ends = [w2s(m.x - px, m.y - py), w2s(m.x + px, m.y + py)];
+      const rgb = isMirror ? '255, 176, 214' : '142, 236, 232';
+      // Mirrors shimmer along both rails, gates along the string between their pylons
+      const offset = isMirror ? 8 : 0;
+      const ox = Math.cos(m.angle) * offset;
+      const oy = Math.sin(m.angle) * offset;
+      ctx.beginPath();
+      for (const side of (isMirror ? [-1, 1] : [0])) {
+        ctx.moveTo(ends[0].x + ox * side, ends[0].y + oy * side);
+        ctx.lineTo(ends[1].x + ox * side, ends[1].y + oy * side);
+      }
+      for (const [width, alpha] of [[16, 0.09], [7, 0.17]]) {
+        ctx.strokeStyle = `rgba(${rgb}, ${(v * (alpha + 0.05 * breath)).toFixed(3)})`;
+        ctx.lineWidth = width * (0.75 + 0.35 * v);
+        ctx.stroke();
+      }
+      for (const p of ends) this._drawSoftGlow(ctx, p, 17 + 5 * v + 2 * breath, rgb, v * 0.34);
+    }
+
+    for (const mp of focus.moteProximities) {
+      const v = shimmerStrength(mp.level, activity);
+      if (v <= 0) continue;
+      const breath = 0.5 + 0.5 * Math.sin(time * 2.8 + mp.x * 0.02);
+      const s = w2s(mp.x, mp.y);
+      const r = (17 + 5 * v + 1.6 * breath) * zoom;
+      // Hollow at the centre so the mote keeps its own gold
+      this._drawSoftGlow(ctx, s, r * 2.1, '126, 232, 255', v * (0.24 + 0.08 * breath), r * 0.75);
+      ctx.strokeStyle = `rgba(176, 242, 255, ${(v * (0.52 + 0.14 * breath)).toFixed(3)})`;
+      ctx.lineWidth = 0.8 + 0.7 * v;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      // Breathing facet echoing the mote's own diamond
+      const f = r * (1.34 + 0.1 * breath);
+      ctx.strokeStyle = `rgba(255, 232, 176, ${(v * 0.3).toFixed(3)})`;
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y - f);
+      ctx.lineTo(s.x + f * 0.72, s.y);
+      ctx.lineTo(s.x, s.y + f);
+      ctx.lineTo(s.x - f * 0.72, s.y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** Radial glow; a non-zero `hollow` radius leaves the middle clear and peaks just outside it */
+  _drawSoftGlow(ctx, c, radius, rgb, alpha, hollow = 0) {
+    const glow = ctx.createRadialGradient(c.x, c.y, hollow, c.x, c.y, radius);
+    if (hollow > 0) glow.addColorStop(0, `rgba(${rgb}, 0)`);
+    glow.addColorStop(hollow > 0 ? 0.2 : 0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
+    glow.addColorStop(1, `rgba(${rgb}, 0)`);
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, radius, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   /** Dashed amber ring at the outer edge of a Black Hole's +6% photon-skim band */
@@ -1003,6 +1111,9 @@ export class OverlayRenderer {
       ctx.lineTo(hx, hy);
       ctx.stroke();
 
+      // Steering from empty space: a soft halo shows which handle the hand is holding
+      if (isAiming && uiState.aimingAnywhere) this._drawSoftGlow(ctx, handle, 24, '255, 227, 148', 0.42);
+
       const pulse = 1 + 0.08 * Math.sin(time * 4.5);
       ctx.fillStyle = isAiming ? '#ffe394' : '#0c1528';
       ctx.strokeStyle = '#ffe394';
@@ -1019,7 +1130,7 @@ export class OverlayRenderer {
         continue;
       }
       ctx.globalAlpha = isAiming ? 1 : Math.min(1, keyLeft / 300);
-      const deg = ((-em.angle * 180) / Math.PI).toFixed(1);
+      const deg = getAimAngleDeg(em.angle).toFixed(1);
       ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = '#ffe394';
       ctx.textAlign = 'left';

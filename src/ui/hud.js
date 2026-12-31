@@ -1,5 +1,5 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Serene 3-Layer Observatory HUD (v2.4)
+ * ANTIGRAVITY: SOLSTICE — Serene 3-Layer Observatory HUD (v2.6)
  *
  *  - Layer 1: minimal play surface (sector pill, objective pips, audio + settings, capsule dock)
  *  - Layer 2: live, non-blocking Observatory Drawer for every preference
@@ -11,6 +11,7 @@ import {
   BODY_TYPES,
   PHYSICS,
   VISUAL_THEMES,
+  getAimAngleDeg,
   getMassBounds,
   getMassRingRadiusPx,
   normalizeSectorProgress,
@@ -19,8 +20,9 @@ import { computeCircularOrbitVelocity } from '../sim/physics.js';
 import { CAMPAIGN_ACTS, CAMPAIGN_LEVELS, SANDBOX_PRESETS, encodeLevelCode } from '../sim/levels.js';
 import { DAILY_STAGES } from '../sim/driftGenerator.js';
 
-const HINT_AUTO_MS = 6500;
-const HINT_RECALL_MS = 9000;
+const HINT_AUTO_MS = 12000;
+/** Same time constant as the chord voices, so the meter moves with what is heard */
+const CHORD_METER_TAU = 0.075;
 
 const icon = (body) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 
@@ -82,6 +84,8 @@ export class HudController {
       sectorCode: $('hud-sector-code'),
       sectorTitle: $('hud-sector-title'),
       pips: $('hud-pips'),
+      chordMeter: $('chord-meter'),
+      chordBars: [...$('chord-meter').children],
       countWell: $('count-well'),
       countRepulsor: $('count-repulsor'),
       chipWell: $('chip-well'),
@@ -90,6 +94,7 @@ export class HudController {
       launchLabel: $('launch-label'),
       launchKey: $('launch-key'),
       btnUndo: $('btn-undo'),
+      btnAimTune: $('btn-aim-tune'),
       btnHint: $('btn-hint'),
       btnClear: $('btn-sb-clear'),
       btnPrevLevel: $('btn-prev-level'),
@@ -145,6 +150,12 @@ export class HudController {
     };
     this._toastTimer = null;
     this._hintTimer = null;
+    this._hintPinned = false;
+    this._chordLevels = [0, 0, 0, 0, 0];
+    this._chordShown = false;
+    this._aimPopover = null; // live { em, angle, speed, angleRow, speedRow } while it is open
+    this._popoverRect = null;
+    this._popoverHeld = false;
     this._pipKey = '';
     this._popoverSide = null;
     this._popoverSize = null;
@@ -277,9 +288,14 @@ export class HudController {
     this.el.btnPrevLevel.addEventListener('click', () => this.app.prevLevel());
     this.el.btnNextLevel.addEventListener('click', () => this.app.nextLevel());
     this.el.btnHint.addEventListener('click', () => {
-      if (this.el.hintBanner.classList.contains('show')) this.hideHint();
-      else this.showHint(HINT_RECALL_MS);
+      if (this._hintPinned) this.hideHint();
+      else this.showHint();
     });
+    this.el.btnAimTune.addEventListener('click', () => this.app.toggleAimTune());
+    this.el.popover.addEventListener('pointerdown', () => { this._popoverHeld = true; });
+    for (const type of ['pointerup', 'pointercancel']) {
+      window.addEventListener(type, () => { this._popoverHeld = false; });
+    }
 
     // Tools (dock inventory chips + Architect rail). Tapping the armed tool disarms it.
     document.querySelectorAll('.tool-chip').forEach((btn) => {
@@ -378,18 +394,25 @@ export class HudController {
     else this.hideHint();
   }
 
-  showHint(ms) {
+  /** With a duration the hint fades by itself; without one it stays pinned until launch or `?` */
+  showHint(ms = null) {
     if (!this.app.world.hint) return;
     clearTimeout(this._hintTimer);
     this.el.hintBanner.classList.add('show');
-    this.el.btnHint.classList.add('active');
-    this._hintTimer = setTimeout(() => this.hideHint(), ms);
+    this._setHintPinned(ms === null);
+    if (ms !== null) this._hintTimer = setTimeout(() => this.hideHint(), ms);
   }
 
   hideHint() {
     clearTimeout(this._hintTimer);
     this.el.hintBanner.classList.remove('show');
-    this.el.btnHint.classList.remove('active');
+    this._setHintPinned(false);
+  }
+
+  _setHintPinned(pinned) {
+    this._hintPinned = pinned;
+    this.el.btnHint.classList.toggle('active', pinned);
+    this.el.btnHint.setAttribute('aria-pressed', String(pinned));
   }
 
   /** The primary button is RESET while a puzzle flight is live, LAUNCH otherwise */
@@ -413,7 +436,23 @@ export class HudController {
       this.el.launchKey.textContent = isReset ? 'R' : 'SPACE';
       this.el.btnLaunch.classList.toggle('is-reset', isReset);
     }
+    this.syncAimPopover();
     this._positionPopover();
+  }
+
+  /** Five hair-thin bars mirroring the chord voices; present only while the player is sculpting */
+  updateChordMeter(focus, activity, dt) {
+    const levels = focus?.voiceLevels;
+    const shown = Boolean(levels && levels.length >= 5) && activity > 0.01;
+    if (!shown && !this._chordShown) return;
+    this._chordShown = shown;
+    this.el.chordMeter.style.opacity = shown ? activity.toFixed(3) : '0';
+    const k = 1 - Math.exp(-dt / CHORD_METER_TAU);
+    this.el.chordBars.forEach((bar, i) => {
+      const next = shown ? this._chordLevels[i] + (levels[i] - this._chordLevels[i]) * k : 0;
+      this._chordLevels[i] = next;
+      bar.style.transform = `scaleY(${(0.12 + 0.88 * next).toFixed(3)})`;
+    });
   }
 
   syncTitleDaily() {
@@ -446,7 +485,9 @@ export class HudController {
 
     this.el.rail.classList.toggle('hidden', !isSandbox);
     this.el.pips.classList.toggle('hidden', isSandbox);
+    this.el.chordMeter?.classList.toggle('hidden', isSandbox);
     this.el.btnClear.classList.toggle('hidden', !isSandbox);
+    this.el.btnAimTune.classList.toggle('hidden', isSandbox);
 
     // Inventory chips exist only for node types this sector can actually deploy
     for (const [type, chip, count] of [
@@ -580,10 +621,16 @@ export class HudController {
     if (!ent || pop.classList.contains('hidden')) return;
     const input = this.app.input;
     const world = this.app.world;
-    const busy = Boolean(input?.dragMode) ||
-      (world.mode !== 'sandbox' && !world.continuousFlow && world.status !== 'ready');
+    // The Angle & Velocity popover stays up while aiming, stepping aside only for the pointer itself
+    const aiming = input?.dragMode === 'aim' && Boolean(this._aimPopover);
+    const inFlight = world.mode !== 'sandbox' && !world.continuousFlow && world.status !== 'ready' &&
+      !this.app.uiState.aimPinned;
+    const busy = (Boolean(input?.dragMode) && !aiming) || inFlight ||
+      (aiming && this._pointerInPopover(input.pointerScreen));
     pop.classList.toggle('tucked', busy);
     if (busy || !input) return;
+    // Never slide out from under a slider or an aim in progress
+    if ((aiming || this._popoverHeld) && this._popoverSide) return;
 
     const zoom = this.app.camera.zoom;
     const kind = this.app.uiState.selectedKind;
@@ -635,13 +682,40 @@ export class HudController {
       if (!best || cost < best.cost) best = { side, x, y, cost };
     }
     this._popoverSide = best.side;
+    this._popoverRect = { x: best.x, y: best.y, w, h };
     pop.style.transform = `translate(${Math.round(best.x)}px, ${Math.round(best.y)}px)`;
+  }
+
+  _pointerInPopover(p) {
+    const r = this._popoverRect;
+    return Boolean(this._popoverSide && r) &&
+      p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+  }
+
+  /** Mirror the emitter's live angle & speed into its open popover without rebuilding it */
+  syncAimPopover() {
+    const live = this._aimPopover;
+    if (!live) return;
+    const { em } = live;
+    if (em.angle !== live.angle) {
+      live.angle = em.angle;
+      live.angleRow.setValue(getAimAngleDeg(em.angle));
+    }
+    if (em.speed !== live.speed) {
+      live.speed = em.speed;
+      live.speedRow.setValue(em.speed);
+    }
   }
 
   syncInspector() {
     const ent = this.app.uiState.selectedEntity;
     const kind = this.app.uiState.selectedKind;
     const isSandbox = this.app.world.mode === 'sandbox';
+
+    this._aimPopover = null;
+    const tuning = Boolean(ent) && kind === 'emitter' && !this.app.uiState.titleOpen;
+    this.el.btnAimTune.classList.toggle('active', tuning);
+    this.el.btnAimTune.setAttribute('aria-pressed', String(tuning));
 
     this._popoverSize = null; // contents change below: re-measure on the next frame
     if (ent !== this._popoverEnt) {
@@ -740,17 +814,16 @@ export class HudController {
       }
     } else if (kind === 'emitter') {
       this.el.inspTitle.textContent = 'LIGHT-PROBE EMITTER';
-      const deg = ((-ent.angle * 180) / Math.PI);
-      bodyEl.appendChild(this._makeSlider(
+      const angleRow = this._makeSlider(
         'Launch Angle',
-        deg, -180, 180, 0.5,
+        getAimAngleDeg(ent.angle), -180, 180, 0.5,
         (v) => `${v.toFixed(1)}°`,
         (v) => {
           ent.angle = (-v * Math.PI) / 180;
           this.app.onWorldEdited();
         }
-      ));
-      bodyEl.appendChild(this._makeSlider(
+      );
+      const speedRow = this._makeSlider(
         'Launch Speed',
         ent.speed, ent.minSpeed ?? PHYSICS.MIN_LAUNCH_SPEED, ent.maxSpeed ?? PHYSICS.MAX_LAUNCH_SPEED, 2,
         (v) => `${Math.round(v)} u/s`,
@@ -758,7 +831,9 @@ export class HudController {
           ent.speed = v;
           this.app.onWorldEdited();
         }
-      ));
+      );
+      bodyEl.append(angleRow, speedRow);
+      this._aimPopover = { em: ent, angle: ent.angle, speed: ent.speed, angleRow, speedRow };
       if (isSandbox) {
         bodyEl.appendChild(this._makeSlider(
           'Auto-Stream (0=Manual)',
@@ -855,6 +930,10 @@ export class HudController {
     });
 
     row.append(lab, input);
+    row.setValue = (v) => {
+      input.value = String(v);
+      valSpan.textContent = fmt(v);
+    };
     return row;
   }
 

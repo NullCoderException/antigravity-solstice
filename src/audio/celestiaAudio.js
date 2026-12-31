@@ -475,56 +475,48 @@ export class CelestiaAudio {
 
     const now = this.ctx.currentTime;
 
-    // Zero-GC extraction of top-3 mote proximities (m0 >= m1 >= m2) so chord always builds from Root upward
-    let m0 = 0;
-    let m1 = 0;
-    let m2 = 0;
-    const motes = focusState.moteProximities;
-    if (Array.isArray(motes) && motes.length > 0) {
-      for (let i = 0; i < motes.length; i++) {
-        const lv = Math.max(0, Math.min(1, motes[i].level || 0));
-        if (lv >= m0) { m2 = m1; m1 = m0; m0 = lv; }
-        else if (lv >= m1) { m2 = m1; m1 = lv; }
-        else if (lv > m2) { m2 = lv; }
+    // [mote 1, mote 2, mote 3, gate / mirror, beacon warmth]: the same levels the chord meter draws
+    let levels = focusState.voiceLevels;
+    if (!levels || levels.length < 5) {
+      const scratch = this._focusLevelsScratch || (this._focusLevelsScratch = new Float32Array(5));
+      let m0 = 0, m1 = 0, m2 = 0;
+      const motes = focusState.moteProximities;
+      if (Array.isArray(motes)) {
+        for (let i = 0; i < motes.length; i++) {
+          const lv = Math.max(0, Math.min(1, motes[i]?.level || 0));
+          if (lv >= m0) { m2 = m1; m1 = m0; m0 = lv; }
+          else if (lv >= m1) { m2 = m1; m1 = lv; }
+          else if (lv > m2) { m2 = lv; }
+        }
       }
-    } else if (Array.isArray(focusState.moteLevels)) {
-      for (let i = 0; i < focusState.moteLevels.length; i++) {
-        const lv = Math.max(0, Math.min(1, focusState.moteLevels[i] || 0));
-        if (lv >= m0) { m2 = m1; m1 = m0; m0 = lv; }
-        else if (lv >= m1) { m2 = m1; m1 = lv; }
-        else if (lv > m2) { m2 = lv; }
+      let mech = 0;
+      const mechs = focusState.mechanicProximities;
+      if (Array.isArray(mechs) && mechs.length > 0) {
+        let sum = 0, best = 0;
+        for (let i = 0; i < mechs.length; i++) {
+          const lv = Math.max(0, Math.min(1, mechs[i]?.level || 0));
+          sum += lv;
+          if (lv > best) best = lv;
+        }
+        mech = mechs.length === 1 ? best : (0.5 * best + 0.5 * (sum / mechs.length));
       }
+      scratch[0] = m0;
+      scratch[1] = m1;
+      scratch[2] = m2;
+      scratch[3] = mech;
+      scratch[4] = Math.max(0, Math.min(1, focusState.beaconFocus || 0));
+      levels = scratch;
     }
-
-    let mechLevel = 0;
-    const mechs = focusState.mechanicProximities;
-    if (Array.isArray(mechs) && mechs.length > 0) {
-      let sum = 0;
-      let best = 0;
-      for (let i = 0; i < mechs.length; i++) {
-        const lv = Math.max(0, Math.min(1, mechs[i].level || 0));
-        sum += lv;
-        if (lv > best) best = lv;
-      }
-      mechLevel = mechs.length === 1 ? best : (0.5 * best + 0.5 * (sum / mechs.length));
-    }
-
-    const beaconLevel = Math.max(0, Math.min(1, focusState.beaconFocus || 0));
+    const beaconLevel = levels[4];
 
     if (Math.abs(act - this._lastFocusMasterTarget) > 0.0008) {
       this._focusMasterGain.gain.setTargetAtTime(act, now, FOCUS_SMOOTH_TAU);
       this._lastFocusMasterTarget = act;
     }
 
-    const scratch = this._focusLevelsScratch || (this._focusLevelsScratch = new Float32Array(5));
-    scratch[0] = m0;
-    scratch[1] = m1;
-    scratch[2] = m2;
-    scratch[3] = mechLevel;
-    scratch[4] = beaconLevel;
     for (let i = 0; i < 5; i++) {
       const v = this._focusVoices[i];
-      const target = scratch[i] * v.peakGain;
+      const target = levels[i] * v.peakGain;
       if (Math.abs(target - v.lastTarget) > 0.0003 || (target === 0 && v.lastTarget !== 0)) {
         v.gain.gain.setTargetAtTime(target, now, FOCUS_SMOOTH_TAU);
         v.lastTarget = target;

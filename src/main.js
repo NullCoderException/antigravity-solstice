@@ -1,5 +1,5 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Main Application Orchestrator (v2.5 Harmonic Focus Edition)
+ * ANTIGRAVITY: SOLSTICE — Main Application Orchestrator (v2.6 Feel & Flow Edition)
  *
  * Ties together:
  *  - Symplectic 4th-order Yoshida physics (120 Hz fixed-step + decaying flow chains & near-miss telemetry)
@@ -44,6 +44,7 @@ import { InputController, canDeleteWorldEntity } from './ui/inputController.js';
 import { HudController } from './ui/hud.js';
 
 const TIME_SCALES = [0.25, 1, 2];
+const LOCK_RING_RADIUS = 36;
 
 class SolsticeApp {
   constructor() {
@@ -103,6 +104,8 @@ class SolsticeApp {
       selectedId: null,
       hoveredId: null,
       aimingEmitterId: null,
+      aimingAnywhere: false, // steering from empty space rather than from the handle itself
+      aimPinned: false, // Angle & Velocity popover pinned open from the dock
       placementPreview: null,
       dragInvalidPreview: null,
       hidePrediction: false,
@@ -122,6 +125,7 @@ class SolsticeApp {
     this._harmonicFocusState = null;
     this._harmonicVisualLevel = 0;
     this._sculptActivity = 0;
+    this._sculptVisibility = 0; // sculpt activity where focus visuals are allowed, else 0
     this._sculptHoldTimer = 0;
     this._focusCurrentlyAligned = new Set();
     this._focusSeededForWorld = false;
@@ -398,7 +402,8 @@ class SolsticeApp {
     });
     this._sculptHoldTimer = 0;
     this._focusSeededForWorld = false;
-    this.selectEntity(null);
+    // Emitters are restored in place, so an open Angle & Velocity popover survives undo / redo
+    if (this.uiState.selectedKind !== 'emitter') this.selectEntity(null);
     this.onWorldEdited();
     this.hud.syncAll();
   }
@@ -642,7 +647,20 @@ class SolsticeApp {
     this.uiState.selectedEntity = entity;
     this.uiState.selectedKind = kind;
     this.uiState.selectedId = entity ? entity.id : null;
+    if (!entity || kind !== 'emitter') this.uiState.aimPinned = false;
     this.hud.syncInspector();
+  }
+
+  /** Dock toggle: pin the primary emitter's Angle & Velocity popover open, or put it away */
+  toggleAimTune() {
+    const em = this.world.emitters[0];
+    if (!em || this.world.mode === 'sandbox') return;
+    if (this.uiState.selectedEntity === em) {
+      this.selectEntity(null);
+      return;
+    }
+    this.uiState.aimPinned = true;
+    this.selectEntity(em, 'emitter');
   }
 
   canDeleteEntity(entity, kind) {
@@ -676,7 +694,8 @@ class SolsticeApp {
       w.emitters = w.emitters.filter(x => x.id !== entity.id);
     }
 
-    this.selectEntity(null);
+    // Deleting some other node leaves an open Angle & Velocity popover alone
+    if (this.uiState.selectedKind !== 'emitter' || kind === 'emitter') this.selectEntity(null);
     this.audio.playUiTick(360);
     this.onWorldEdited();
     this.hud.syncAll();
@@ -720,6 +739,7 @@ class SolsticeApp {
     const w = this.world;
     w.nearMissMarker = null;
     if (w.mode === 'campaign' || w.mode === 'drift') {
+      if (this.uiState.selectedKind === 'emitter') this.selectEntity(null);
       if (w.status === 'won') {
         w.shotsFired = 0;
         resetFlight(w, false);
@@ -1399,6 +1419,7 @@ class SolsticeApp {
 
     // Subtle flight-focus HUD dimming & live Flow meter pulse
     this.hud.updateFrame(this.world, audioMetrics);
+    this.hud.updateChordMeter(this._harmonicFocusState, this._sculptVisibility, rawDt);
 
     // Render WebGL2 HDR multi-pass cosmos + Retina 2D Telemetry Overlay
     this.webgl.render(this.world, this.camera, this._elapsed);
@@ -1408,10 +1429,21 @@ class SolsticeApp {
       this._prediction,
       this.uiState,
       this._elapsed,
-      this._harmonicVisualLevel
+      this._harmonicVisualLevel,
+      this._harmonicFocusState,
+      this._sculptVisibility
     );
 
     requestAnimationFrame((t) => this._loop(t));
+  }
+
+  /** Soft ring on a mote, gate or mirror as its note joins the chord */
+  _addLockRing(target, color) {
+    if (this.uiState.cinemaMode) return;
+    // One live ring per target, so wobbling across the threshold never stacks them up
+    const { rings } = this.overlay;
+    if (rings.some(r => r.x === target.x && r.y === target.y && r.maxRadius === LOCK_RING_RADIUS)) return;
+    this.overlay.addRing(target.x, target.y, LOCK_RING_RADIUS, color, 0.7, 1.4);
   }
 
   /**
@@ -1453,7 +1485,8 @@ class SolsticeApp {
         }
         this._focusSeededForWorld = true;
       } else {
-        const activelySculpting = audioAllowed && this._sculptHoldTimer > 0;
+        // Sight and sound share one crossing guard; muting only silences the chime
+        const activelySculpting = focusAllowed && this._sculptHoldTimer > 0;
         let alignedMoteOrdinal = 0;
         for (let i = 0; i < focus.moteProximities.length; i++) {
           const mp = focus.moteProximities[i];
@@ -1463,6 +1496,7 @@ class SolsticeApp {
               if (activelySculpting) {
                 const slot = Math.min(2, alignedMoteOrdinal);
                 this.audio.playHarmonicLockBloom(slot, this._worldPan(mp.x ?? 0), mp.id);
+                this._addLockRing(mp, '#a8f0ff');
               }
             }
             alignedMoteOrdinal += 1;
@@ -1477,6 +1511,7 @@ class SolsticeApp {
               this._focusCurrentlyAligned.add(gp.id);
               if (activelySculpting) {
                 this.audio.playHarmonicLockBloom(3, this._worldPan(gp.x ?? 0), gp.id);
+                this._addLockRing(gp, gp.kind === 'mirror' ? '#ffd9a0' : '#ffe9b8');
               }
             }
           } else if (gp.level < 0.74) {
@@ -1501,6 +1536,7 @@ class SolsticeApp {
     }
 
     const effectiveActivity = focusAllowed ? this._sculptActivity : 0;
+    this._sculptVisibility = effectiveActivity;
     this.audio.updateHarmonicFocus(focus, audioAllowed ? effectiveActivity : 0);
 
     const visualTarget = focusAllowed && focus ? focus.chordStrength * effectiveActivity : 0;

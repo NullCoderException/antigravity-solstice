@@ -1,8 +1,10 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Tactile Input & Spacetime Sculpting Controller (v2.3)
+ * ANTIGRAVITY: SOLSTICE — Tactile Input & Spacetime Sculpting Controller (v2.6)
  *
  * Handles:
  *  - Drag-to-aim launch handles (smooth angle + velocity sculpting)
+ *  - Drag-anywhere aiming on empty space in Campaign & Cosmic Drift (relative, zero-snap)
+ *  - Camera pan: right-drag, middle-drag or two-finger drag (plus left-drag in the Sandbox)
  *  - Drag-to-move Gravity Wells, Antigravity Repulsors, Phase Mirrors, Pulsars & Sandbox nodes
  *  - Drag the mass-ring knob (mouse & touch) or scroll-to-tune mass directly over movable nodes, rotate Phase Mirrors on scroll, or zoom camera
  *  - Click-to-place inventory / sandbox tools (including Pulsars, Phase Mirrors, Wormholes & Orbiting Planets)
@@ -13,14 +15,21 @@ import {
   BODY_TYPES,
   MASS_RING,
   PHYSICS,
+  getAimHandleAnchor,
   getAimHandleLengthPx,
   getAimHandleScreenPos,
   getMassBounds,
   getMassKnob,
+  getRelativeAimPoint,
   hasMassRing,
   solveAimFromWorldPoint,
 } from '../sim/constants.js';
 import { computeCircularOrbitVelocity } from '../sim/physics.js';
+
+/** A press becomes a drag once the pointer has moved further than this */
+const DRAG_SLOP_PX = 4;
+const AIM_READOUT_MS = 3000;
+const IS_MAC = /Mac/i.test(globalThis.navigator?.platform || '');
 
 export const NODE_CLEARANCE = {
   EMITTER_BEACON_MIN_DIST: 60,
@@ -106,6 +115,11 @@ export class InputController {
     this._dragWasInvalid = false;
     this._activePointerId = null; // one pointer drives a drag; extra touches are ignored
     this._pointerType = 'mouse';
+    this._press = null; // { kind: 'aim' | 'secondary', x, y } until it becomes a tap or a drag
+    this._aimAnchor = null; // set while drag-anywhere aiming
+    this._touches = new Map();
+    this._twoFingerPan = false;
+    this._suppressContextMenu = false;
 
     this._bindEvents();
   }
@@ -136,10 +150,11 @@ export class InputController {
     window.addEventListener('pointerup', (e) => this._onPointerUp(e));
     window.addEventListener('pointercancel', (e) => this._onPointerUp(e));
     this.canvas.addEventListener('wheel', (e) => this._onWheel(e), { passive: false });
-    this.canvas.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      // A touch long-press also raises `contextmenu`; it must never delete a node mid-drag
-      if (this._pointerType !== 'touch') this._onRightClick(e);
+    // Platforms raise `contextmenu` on press or on release, so right-clicks are resolved on pointerup.
+    // A right-drag may end over the HUD: swallow the menu there too, but only after a real drag.
+    window.addEventListener('contextmenu', (e) => {
+      if (e.target === this.canvas || this._suppressContextMenu) e.preventDefault();
+      this._suppressContextMenu = false;
     });
     window.addEventListener('keydown', (e) => this._onKeyDown(e));
   }
@@ -230,6 +245,14 @@ export class InputController {
 
   _onPointerDown(e) {
     if (this.app.uiState.titleOpen) return;
+    this._suppressContextMenu = false;
+    if (this._suppressContextMenu) {
+      setTimeout(() => { this._suppressContextMenu = false; }, 0);
+    }
+    if (e.pointerType === 'touch') {
+      this._touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this._tryTwoFingerPan(e)) return;
+    }
     if (this._activePointerId !== null && this._activePointerId !== e.pointerId) return;
     this._activePointerId = e.pointerId;
     this._pointerType = e.pointerType || 'mouse';
@@ -241,10 +264,11 @@ export class InputController {
     this.pointerScreen = { x: e.clientX, y: e.clientY };
 
     if (e.button === 1) {
-      this.dragMode = 'pan';
-      this.panStartScreen = { x: e.clientX, y: e.clientY };
-      this.panStartCam = { x: this.app.cameraTarget.x, y: this.app.cameraTarget.y };
-      this.canvas.style.cursor = 'grabbing';
+      this._beginPan(e.clientX, e.clientY);
+      return;
+    }
+    if (e.button === 2 || (IS_MAC && e.button === 0 && e.ctrlKey)) {
+      this._press = { kind: 'secondary', x: e.clientX, y: e.clientY };
       return;
     }
 
@@ -270,11 +294,18 @@ export class InputController {
 
     const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
     if (!hit || hit.kind === 'readonly') {
-      this.app.selectEntity(null);
-      this.dragMode = 'pan';
-      this.panStartScreen = { x: e.clientX, y: e.clientY };
-      this.panStartCam = { x: this.app.cameraTarget.x, y: this.app.cameraTarget.y };
-      this.canvas.style.cursor = 'grabbing';
+      const { mode, status, emitters } = this.app.world;
+      const canAimAnywhere =
+        !e.shiftKey &&
+        mode !== 'sandbox' &&
+        (status === 'ready' || status === 'failed') &&
+        emitters.length > 0;
+      if (canAimAnywhere) {
+        this._press = { kind: 'aim', x: e.clientX, y: e.clientY };
+        return;
+      }
+      if (!this.app.uiState.aimPinned) this.app.selectEntity(null);
+      this._beginPan(e.clientX, e.clientY);
       return;
     }
 
@@ -325,6 +356,86 @@ export class InputController {
     this.app.audio.playUiTick(540);
   }
 
+  _beginPan(sx, sy) {
+    this.dragMode = 'pan';
+    this.panStartScreen = { x: sx, y: sy };
+    this.panStartCam = { x: this.app.cameraTarget.x, y: this.app.cameraTarget.y };
+    this.canvas.style.cursor = 'grabbing';
+  }
+
+  _updatePan(sx, sy) {
+    const { camera, cameraTarget } = this.app;
+    cameraTarget.x = this.panStartCam.x - (sx - this.panStartScreen.x) / camera.zoom;
+    cameraTarget.y = this.panStartCam.y - (sy - this.panStartScreen.y) / camera.zoom;
+    camera.x = cameraTarget.x;
+    camera.y = cameraTarget.y;
+  }
+
+  _touchCentroid() {
+    const pts = [...this._touches.values()];
+    return {
+      x: pts.reduce((sum, p) => sum + p.x, 0) / pts.length,
+      y: pts.reduce((sum, p) => sum + p.y, 0) / pts.length,
+    };
+  }
+
+  /** A second finger turns an empty-space gesture into a camera pan; node & handle drags keep theirs */
+  _tryTwoFingerPan(e) {
+    if (this._twoFingerPan) return true;
+    if (this._touches.size !== 2) return false;
+    const onEmptySpace = this._press?.kind === 'aim' || this._aimAnchor || this.dragMode === 'pan';
+    if (!onEmptySpace) return false;
+    this._press = null;
+    this._endAim();
+    this.dragTarget = null;
+    this._twoFingerPan = true;
+    this.canvas.setPointerCapture(e.pointerId);
+    const c = this._touchCentroid();
+    this._beginPan(c.x, c.y);
+    return true;
+  }
+
+  /** The press has moved past the slop: begin the drag it stands for */
+  _promotePress(e) {
+    const press = this._press;
+    const dist = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+    if (dist <= DRAG_SLOP_PX) return;
+    this._press = null;
+
+    if (press.kind === 'secondary') {
+      this._suppressContextMenu = true;
+      this._beginPan(press.x, press.y);
+      return;
+    }
+
+    const { status, emitters } = this.app.world;
+    const em = emitters[0];
+    if (!em || (status !== 'ready' && status !== 'failed')) {
+      this._beginPan(press.x, press.y);
+      return;
+    }
+    // The slop is taken out of the travel, so aim starts moving from exactly where it was
+    const k = DRAG_SLOP_PX / dist;
+    this._aimOrigin = {
+      x: press.x + (e.clientX - press.x) * k,
+      y: press.y + (e.clientY - press.y) * k,
+    };
+    this._aimAnchor = getAimHandleAnchor(em, this.app.camera.zoom);
+    this.dragMode = 'aim';
+    this.dragTarget = em;
+    this._undoPushedForDrag = false;
+    this.app.uiState.aimingEmitterId = em.id;
+    this.app.uiState.aimingAnywhere = true;
+    if (this.app.uiState.selectedEntity !== em) this.app.selectEntity(null);
+    this.canvas.style.cursor = 'grabbing';
+  }
+
+  _endAim() {
+    this._aimAnchor = null;
+    this.app.uiState.aimingEmitterId = null;
+    this.app.uiState.aimingAnywhere = false;
+  }
+
   /** Pointer position relative to an entity, in screen-space polar coordinates */
   _polarFrom(ent, e) {
     const rect = this.canvas.getBoundingClientRect();
@@ -363,18 +474,26 @@ export class InputController {
 
   _onPointerMove(e) {
     if (this.app.uiState.titleOpen) return;
+    if (this._touches.has(e.pointerId)) this._touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this._twoFingerPan) {
+      if (this.dragMode === 'pan') {
+        const c = this._touchCentroid();
+        this._updatePan(c.x, c.y);
+      }
+      return;
+    }
     if (this._activePointerId !== null && this._activePointerId !== e.pointerId) return;
     const w = this.screenToWorld(e.clientX, e.clientY);
     this.pointerWorld = w;
     this.pointerScreen = { x: e.clientX, y: e.clientY };
 
+    if (this._press) {
+      this._promotePress(e);
+      if (!this.dragMode) return;
+    }
+
     if (this.dragMode === 'pan') {
-      const dx = (e.clientX - this.panStartScreen.x) / this.app.camera.zoom;
-      const dy = (e.clientY - this.panStartScreen.y) / this.app.camera.zoom;
-      this.app.cameraTarget.x = this.panStartCam.x - dx;
-      this.app.cameraTarget.y = this.panStartCam.y - dy;
-      this.app.camera.x = this.app.cameraTarget.x;
-      this.app.camera.y = this.app.cameraTarget.y;
+      this._updatePan(e.clientX, e.clientY);
       return;
     }
 
@@ -384,7 +503,18 @@ export class InputController {
         this._undoPushedForDrag = true;
       }
       this.app._noteSculptActivity();
-      this._updateAim(w.x + (this.aimGrabOffsetX || 0), w.y + (this.aimGrabOffsetY || 0));
+      if (this._aimAnchor) {
+        const p = getRelativeAimPoint(
+          this.dragTarget,
+          this._aimAnchor,
+          e.clientX - this._aimOrigin.x,
+          e.clientY - this._aimOrigin.y,
+          this.app.camera.zoom
+        );
+        this._updateAim(p.x, p.y);
+      } else {
+        this._updateAim(w.x + (this.aimGrabOffsetX || 0), w.y + (this.aimGrabOffsetY || 0));
+      }
       return;
     }
 
@@ -464,8 +594,29 @@ export class InputController {
   }
 
   _onPointerUp(e) {
+    this._touches.delete(e.pointerId);
+    if (this._twoFingerPan) {
+      // The gesture ends with the first finger lifted; the other one stays inert until it lifts too
+      if (this._touches.size < 2) this.dragMode = null;
+      if (this._touches.size > 0) return;
+      this._twoFingerPan = false;
+      this._activePointerId = null;
+      this.canvas.style.cursor = 'default';
+      return;
+    }
     if (this._activePointerId !== null && this._activePointerId !== e.pointerId) return;
     this._activePointerId = null;
+    if (this._press) {
+      const press = this._press;
+      this._press = null;
+      if (e.type !== 'pointercancel') {
+        if (press.kind === 'secondary') this._onRightClick(press.x, press.y);
+        else if (!this.app.uiState.aimPinned) this.app.selectEntity(null);
+      }
+    }
+    if (this._suppressContextMenu) {
+      setTimeout(() => { this._suppressContextMenu = false; }, 0);
+    }
     if (e.pointerType === 'touch') {
       this.app.uiState.hoveredId = null; // fingers do not hover
       this.app.uiState.placementPreview = null;
@@ -475,8 +626,8 @@ export class InputController {
       this.app.hud.syncInspector();
     }
     if (this.dragMode === 'aim') {
-      this.app.uiState.aimingEmitterId = null;
-      this.app.hud.syncInspector();
+      this._endAim();
+      this.app.hud.syncAimPopover();
     }
     if (this.dragMode === 'body' && this._dragWasInvalid && this.dragTarget && this._lastValidDragPos) {
       this.dragTarget.x = this._lastValidDragPos.x;
@@ -555,15 +706,15 @@ export class InputController {
     this.app.camera.y = cam.y;
   }
 
-  _onRightClick(e) {
+  _onRightClick(sx, sy) {
     if (this.app.uiState.titleOpen) return;
     if (this.app.uiState.activeTool !== 'select') {
       this.app.setActiveTool('select');
       this.pendingWormholeFirst = null;
       return;
     }
-    const w = this.screenToWorld(e.clientX, e.clientY);
-    const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
+    const w = this.screenToWorld(sx, sy);
+    const hit = this._hitTest(w.x, w.y, sx, sy);
     if (hit?.kind === 'mass') hit.kind = 'body';
     if (hit && canDeleteWorldEntity(this.app.world, hit.target, hit.kind)) {
       this.app.pushUndoSnapshot();
@@ -773,14 +924,19 @@ export class InputController {
   /** Make the edit undoable and show the θ / v readout for a moment */
   _noteKeyboardAim() {
     this.app.pushCoalescedUndo('keyboard-aim');
-    this.app.uiState.aimReadoutUntil = performance.now() + 1200;
+    this.app.uiState.aimReadoutUntil = performance.now() + AIM_READOUT_MS;
     this.app._noteSculptActivity();
+  }
+
+  _closeAimPopover() {
+    if (this.app.uiState.selectedKind === 'emitter') this.app.selectEntity(null);
   }
 
   _onKeyDown(e) {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) {
       if (e.key === 'Escape') {
         e.target.blur();
+        this._closeAimPopover();
         this.app.hud.closeModals();
         this.app.hud.toggleDrawer(false);
       }
@@ -848,6 +1004,7 @@ export class InputController {
       }
       this.pendingWormholeFirst = null;
       this.app.setActiveTool('select');
+      this._closeAimPopover();
       this.app.hud.closeModals();
       this.app.hud.toggleDrawer(false);
     } else if ((key === 'delete' || key === 'backspace') && this.app.uiState.selectedEntity) {
@@ -864,7 +1021,7 @@ export class InputController {
       this._noteKeyboardAim();
       em.angle += (key === 'arrowleft' ? -step : step);
       this.app.onWorldEdited();
-      if (this.app.uiState.selectedEntity === em) this.app.hud.syncInspector();
+      this.app.hud.syncAimPopover();
     } else if (key === 'arrowup' || key === 'arrowdown') {
       const em = this.app.world.emitters[0];
       if (!em) return;
@@ -872,7 +1029,7 @@ export class InputController {
       this._noteKeyboardAim();
       em.speed = Math.max(em.minSpeed, Math.min(em.maxSpeed, em.speed + (key === 'arrowup' ? step : -step)));
       this.app.onWorldEdited();
-      if (this.app.uiState.selectedEntity === em) this.app.hud.syncInspector();
+      this.app.hud.syncAimPopover();
     } else if (key === '?') {
       this.app.hud.toggleHelpModal();
     }

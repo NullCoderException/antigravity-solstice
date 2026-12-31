@@ -1,15 +1,15 @@
-# ANTIGRAVITY // SOLSTICE — v2.5 Harmonic Focus Edition
+# ANTIGRAVITY // SOLSTICE — v2.6 Feel & Flow Edition
 
 > *A Psychedelic Flow-State Relativistic Gravity Puzzle & Audio-Reactive Harmonic Orrery*
 > *Zero external dependencies — pure WebGL2 HDR GLSL, 4th-order Yoshida symplectic physics, real-time FFT audio-visual synesthesia, and quantized procedural Web Audio synthesis.*
 
-### **[✦ Play Live on GitHub Pages → `https://nullcoderexception.github.io/merry-christmas-agy/`](https://nullcoderexception.github.io/merry-christmas-agy/)**
+### **[✦ Play Live on GitHub Pages → `https://nullcoderexception.github.io/antigravity-solstice/`](https://nullcoderexception.github.io/antigravity-solstice/)**
 
 ![ANTIGRAVITY // SOLSTICE Title Screen](docs/screenshots/01_title.png)
 
 ## Quick Start
 
-Play immediately online at **[nullcoderexception.github.io/merry-christmas-agy](https://nullcoderexception.github.io/merry-christmas-agy/)**, or run locally with zero build step, zero `npm install`, and zero CDN dependencies in any modern browser (Chrome, Safari, Firefox):
+Play immediately online at **[nullcoderexception.github.io/antigravity-solstice](https://nullcoderexception.github.io/antigravity-solstice/)**, or run locally with zero build step, zero `npm install`, and zero CDN dependencies in any modern browser (Chrome, Safari, Firefox):
 
 ```bash
 ./launch.sh
@@ -32,6 +32,8 @@ A whisper-quiet **Serene 3-Layer Observatory HUD** keeps the cosmos center-stage
 - **Layer 2 (Live Observatory Drawer `⚙`)**: Real-time atmosphere themes, musical scales, render quality, **Harmonic Focus** additive chord sculpting toggle, **Stargazer short-preview mode**, and live **Unlock All Sectors** override.
 - **Layer 3 (Architect Rail & Near-Node Popover)**: Collapsible sandbox palette, tactile mass-ring knobs, and smart collision-avoiding node popovers.
 - **Harmonic Focus — Always-Consonant Additive Chord Sculpting**: As you drag aim handles or sculpt spacetime nodes, an active-sculpting 5-voice consonant chord (pure root, 3rd/4th, 5th, lush 7th/9th, and celestial octave shimmer through a `480 Hz → 2600 Hz` warmth filter) blooms organically across Stardust Motes, required Harmonic Gates & Phase Mirrors, and Solstice Beacons—strictly anti-spoiler, Stargazer-safe, and melting back into the ambient pad when idle.
+- **Sympathetic Chord Visuals**: Every note you hear is one you can see. Motes, required gates & mirrors, and beacons shimmer in proportion to their own chord voice, a soft ring marks each note locking in, and a whisper-quiet 5-bar chord meter appears beside the objective pips only while you sculpt (same anti-spoiler curves and Stargazer cutoff as the audio).
+- **Drag-Anywhere Aiming, Pinned Aim Tune & Hints**: Drag any empty space to steer the shot with zero snap, tap `◎` to pin live Angle & Velocity sliders open while you aim, and tap `?` to pin the sector hint until launch.
 - **Combo 1 Tapered Preview & Near-Miss Telemetry**: Bright launch geodesics smoothly taper to a 22% whisper over the 8 s lookahead window (or truncate at 600 u / first prism, portal, or mirror in **Stargazer Mode**), paired with closest-approach near-miss range markers (`Missed by 14 u`) beside the ghost trail.
 
 ![SOL-01 First Light](docs/screenshots/02_sol01.png)
@@ -64,7 +66,7 @@ Glide across endless solver-verified procedural constellations with zero game-ov
 
 ---
 
-## Architecture — v2.5 Harmonic Focus Edition
+## Architecture — v2.6 Feel & Flow Edition
 
 | Subsystem | File | Highlights |
 |---|---|---|
@@ -79,11 +81,12 @@ Glide across endless solver-verified procedural constellations with zero game-ov
 
 | Action | Input |
 |---|---|
-| **Aim & Set Launch Speed** | Drag the golden aim handle (or `←` `→` `↑` `↓`, hold `Shift` for ultra-fine tuning) |
+| **Aim & Set Launch Speed** | Drag anywhere on empty space, or drag the golden aim handle (or `←` `→` `↑` `↓`, hold `Shift` for ultra-fine tuning) |
+| **Pin Aim Sliders / Hint** | `◎` on the dock pins Angle & Velocity; `?` on the dock pins the sector hint |
 | **Launch / Advance** | `Space` (launches probe, or advances to Next Sector on clear) |
 | **Sculpt Spacetime** | Drag movable Gravity Wells, Antigravity Repulsors & Phase Mirrors directly on canvas |
 | **Tune Mass / Rotate Mirror** | Drag the glowing mass-ring knob or scroll wheel over any movable node / mirror |
-| **Zoom & Pan Camera** | Scroll wheel over empty space to zoom; drag empty space to pan; `F` to frame-fit |
+| **Zoom & Pan Camera** | Scroll wheel over empty space to zoom; right-drag, middle-drag or two-finger drag to pan (left-drag empty space in the Architect Sandbox); `F` to frame-fit |
 | **Undo / Redo Edits** | `⌘Z` / `Ctrl+Z` · `⌘⇧Z` / `Ctrl+Y` |
 | **Remove Placed Node** | Right-click node or press `Delete` / `Backspace` |
 | **Reset / Replay / Time** | `R` reset flight (or replay on clear; `Shift+R` full sector replay), `P` pause, `[` / `]` (`0.25×`, `1×`, `2×`) |
