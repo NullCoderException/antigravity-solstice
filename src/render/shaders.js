@@ -899,15 +899,17 @@ uniform float uTime;
 void main() {
   float dist = abs(vSide);
   // Crisp white-hot narrow plasma filament inside a rich saturated chromatic outer sheath!
-  float core = exp(-dist * dist * 16.0);
-  float mid = exp(-dist * dist * 4.2) * 0.85;
-  float glow = exp(-dist * dist * 1.5) * 0.55;
+  float core = exp(-dist * dist * 17.5);
+  float mid = exp(-dist * dist * 4.6) * 0.82;
+  float glow = exp(-dist * dist * 1.8) * 0.46;
   float pulse = 0.90 + 0.14 * sin((vWorld.x + vWorld.y) * 0.055 - uTime * 9.0);
 
+  // Soft-shoulder saturation on outer sheath prevents additive haze buildup in dense Sandbox streams
   vec3 sat = vColor * (glow + mid) * pulse;
-  vec3 hotCore = mix(vColor, vec3(1.0, 0.98, 0.94), 0.52) * core * 1.55;
+  sat = sat / (1.0 + sat * 0.18);
+  vec3 hotCore = mix(vColor, vec3(1.0, 0.98, 0.94), 0.52) * core * 1.48;
   vec3 col = sat + hotCore;
-  float alpha = clamp((core + mid * 0.75 + glow * 0.65) * vAlpha, 0.0, 1.0);
+  float alpha = clamp((core + mid * 0.72 + glow * 0.58) * vAlpha, 0.0, 1.0);
   fragColor = vec4(col * alpha, alpha);
 }
 `;
@@ -978,11 +980,12 @@ uniform float uThreshold;
 void main() {
   vec3 c = texture(uScene, vUv).rgb;
   float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  // Quadratic knee: highlights roll into bloom instead of popping at the threshold
+  // Quadratic knee + soft highlight ceiling so stacked additive trails never blow out singularities
   const float KNEE = 0.20;
   float k = clamp(lum - uThreshold + KNEE, 0.0, 2.0 * KNEE);
   float soft = max(k * k / (4.0 * KNEE), lum - uThreshold) / max(lum, 0.0001);
-  vec3 bright = c * clamp(soft * 1.40, 0.0, 2.8);
+  vec3 bright = c * clamp(soft * 1.32, 0.0, 2.15);
+  bright = bright / (1.0 + bright * 0.14);
   fragColor = vec4(bright, 1.0);
 }
 `;

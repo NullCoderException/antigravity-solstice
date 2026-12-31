@@ -1,16 +1,26 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Main Application Orchestrator (v2.3)
+ * ANTIGRAVITY: SOLSTICE — Main Application Orchestrator (v2.4 Sculptural Flow Edition)
  *
  * Ties together:
- *  - Symplectic 4th-order Yoshida physics (120 Hz fixed-step + cinematic micro time-dilation)
- *  - Multi-pass Psychedelic WebGL2 HDR Engine with audio-reactive aurora & gravitational wave ripples
- *  - Retina 2D telemetry, Phase Mirrors & Constellation Memory overlay
- *  - Synesthetic Celestia procedural Web Audio synthesizer with live FFT analysis
- *  - 18-sector 3-Act Campaign, Endless Cosmic Drift Zen Mode, 8-Orrery Architect Sandbox,
- *    Undo/Redo sculpting, Cinema Mode, and Postcard PNG export
+ *  - Symplectic 4th-order Yoshida physics (120 Hz fixed-step + decaying flow chains & near-miss telemetry)
+ *  - Multi-pass Psychedelic WebGL2 HDR Engine with adaptive 60 FPS quality scaling & zero-GC trail ribbons
+ *  - Retina 2D telemetry, Phase Mirrors, tapered trajectory preview & Constellation Memory overlay
+ *  - Synesthetic Celestia Web Audio synthesizer with drift-free lookahead clock & 16th-note quantization
+ *  - 18-sector Soft-Gated 3-Act Campaign with 3-Medal Mastery, Zen Endless & UTC Daily Cosmic Drift,
+ *    8-Orrery Architect Sandbox, Undo/Redo sculpting, Cinema Mode, and Postcard PNG export
  */
 
-import { PHYSICS, STORAGE_KEYS, WORMHOLE_COLORS } from './sim/constants.js';
+import {
+  BODY_TYPES,
+  PHYSICS,
+  STORAGE_KEYS,
+  WORMHOLE_COLORS,
+  migrateProgressMap,
+  evaluateFlightMedals,
+  mergeSectorProgress,
+  getActUnlockState,
+  isSectorUnlocked,
+} from './sim/constants.js';
 import {
   createWorldFromConfig,
   resetFlight,
@@ -19,7 +29,13 @@ import {
   predictTrajectory,
 } from './sim/physics.js';
 import { CAMPAIGN_LEVELS, SANDBOX_PRESETS, decodeLevelCode } from './sim/levels.js';
-import { generateDriftSector } from './sim/driftGenerator.js';
+import {
+  DAILY_STAGES,
+  generateDriftSector,
+  getDailyDateKey,
+  getDailyDriftSeed,
+  generateDailySector,
+} from './sim/driftGenerator.js';
 import { WebGLEngine, AMBIENT_GRID } from './render/webglEngine.js';
 import { OverlayRenderer } from './render/overlayCanvas.js';
 import { CelestiaAudio } from './audio/celestiaAudio.js';
@@ -45,17 +61,28 @@ class SolsticeApp {
 
     this.currentLevelIndex = 0;
     this.currentPresetIndex = 0;
-    this.progress = this._loadJSON(STORAGE_KEYS.PROGRESS, {});
+    this._currentWorldConfig = SANDBOX_PRESETS[0];
+    this.progress = this._loadProgress();
     this.settings = this._loadJSON(STORAGE_KEYS.SETTINGS, {
       theme: 'hypernova',
       psychedelia: 1.05,
       quality: 'ultra',
       flowPulse: true,
       stargazer: false, // short-preview challenge
-      unlockAll: false, // persisted only; no sector gating exists yet
+      unlockAll: false, // live soft-gate override for Acts II & III
       reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || false,
     });
     this.driftState = this._loadDriftState();
+    this.dailyState = this._loadDailyState();
+    this._dailyPracticeRun = null;
+
+    // Adaptive quality step-down telemetry
+    this._qualityLockedByUser = false;
+    this._frameTimes = new Float32Array(30);
+    this._frameTimes.fill(16.67);
+    this._frameCursor = 0;
+    this._frameWarmup = 20;
+    this._slowFrameStreak = 0;
 
     // Apply persisted atmosphere settings
     this.webgl.setTheme(this.settings.theme, true);
@@ -85,6 +112,7 @@ class SolsticeApp {
     this._undoStack = [];
     this._redoStack = [];
     this._autoRewindTimer = null;
+    this._victoryTimer = null;
     this._prediction = null;
     this._predictionDirty = true;
     this._accumulator = 0;
@@ -92,6 +120,11 @@ class SolsticeApp {
     this._elapsed = 0;
     this._wakeTimer = 0;
     this._events = [];
+
+    document.addEventListener('visibilitychange', () => {
+      this._slowFrameStreak = 0;
+      this._frameWarmup = 15;
+    });
 
     // Boot directly into the live Solstice Star cosmic mandala behind the title card!
     this.world = createWorldFromConfig(SANDBOX_PRESETS[0]);
@@ -112,10 +145,78 @@ class SolsticeApp {
       levels: CAMPAIGN_LEVELS,
       presets: SANDBOX_PRESETS,
       generateDriftSector,
+      getDailyDateKey,
+      getDailyDriftSeed,
+      generateDailySector,
+      progression: {
+        migrateProgressMap,
+        evaluateFlightMedals,
+        mergeSectorProgress,
+        getActUnlockState,
+        isSectorUnlocked,
+      },
       physics: { createWorldFromConfig, resetFlight, launchFromEmitter, stepWorld, predictTrajectory },
     };
 
     requestAnimationFrame((now) => this._loop(now));
+  }
+
+  _loadProgress() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.PROGRESS);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      const { progress, migrated } = migrateProgressMap(parsed);
+      if (migrated) {
+        this._saveJSON(STORAGE_KEYS.PROGRESS, progress);
+      }
+      return progress;
+    } catch {
+      return {};
+    }
+  }
+
+  _freshDailyRecord(dateKey = getDailyDateKey()) {
+    return {
+      date: dateKey,
+      completed: false,
+      stage: 0,
+      stageShots: [],
+      totalShots: 0,
+      oneShotSolves: 0,
+      motesCollected: 0,
+      bestShots: null,
+    };
+  }
+
+  _loadDailyState() {
+    const today = getDailyDateKey();
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.DAILY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.date === today) {
+          return { ...this._freshDailyRecord(today), ...parsed };
+        }
+      }
+    } catch {}
+    return this._freshDailyRecord(today);
+  }
+
+  getTodayDailyState() {
+    const today = getDailyDateKey();
+    if (!this.dailyState || this.dailyState.date !== today) {
+      this.dailyState = this._freshDailyRecord(today);
+    }
+    return this.dailyState;
+  }
+
+  getActUnlocks() {
+    return getActUnlockState(this.progress, this.settings.unlockAll, CAMPAIGN_LEVELS);
+  }
+
+  isCampaignIndexUnlocked(index) {
+    return isSectorUnlocked(index, this.progress, this.settings.unlockAll, CAMPAIGN_LEVELS);
   }
 
   _loadDriftState() {
@@ -160,15 +261,24 @@ class SolsticeApp {
     } catch {}
   }
 
-  updateSettings(partial) {
+  updateSettings(partial, options = {}) {
     Object.assign(this.settings, partial);
     if (partial.theme) this.webgl.setTheme(partial.theme);
     if (partial.psychedelia !== undefined) this.webgl.setPsychedelia(partial.psychedelia);
-    if (partial.quality) this.webgl.setQuality(partial.quality);
+    if (partial.quality) {
+      if (options.userLockedQuality) {
+        this._qualityLockedByUser = true;
+        this._slowFrameStreak = 0;
+      }
+      this.webgl.setQuality(partial.quality);
+    }
     if (partial.flowPulse !== undefined) this.audio.flowPulseEnabled = Boolean(partial.flowPulse);
     if (partial.reducedMotion !== undefined) this.webgl.reducedMotion = Boolean(partial.reducedMotion);
     this._saveJSON(STORAGE_KEYS.SETTINGS, this.settings);
     this.hud.syncAll();
+    if (this.uiState.sheetOpen) {
+      this.hud.renderMapSheet();
+    }
   }
 
   _checkSharedHash() {
@@ -181,9 +291,10 @@ class SolsticeApp {
       const [kind, idxStr] = qa.split(':');
       const idx = Number(idxStr) || 0;
       this.hud.dismissTitle();
-      if (kind === 'level') this.loadCampaignLevel(idx, false);
+      if (kind === 'level') this.loadCampaignLevel(idx, false, { bypassLock: true });
       else if (kind === 'preset') this.loadSandboxPreset(idx);
       else if (kind === 'drift') this.startCosmicDrift(Math.max(0, (idx || 1) - 1), false);
+      else if (kind === 'daily') this.startDailyDrift(Math.max(0, idx), false);
       return;
     }
 
@@ -300,6 +411,13 @@ class SolsticeApp {
     }
   }
 
+  _cancelVictoryTimer() {
+    if (this._victoryTimer) {
+      clearTimeout(this._victoryTimer);
+      this._victoryTimer = null;
+    }
+  }
+
   _scheduleAutoRewind(targetWorld) {
     this._cancelAutoRewind();
     this._autoRewindTimer = setTimeout(() => {
@@ -314,7 +432,9 @@ class SolsticeApp {
 
   /** Run `fn` after `ms`, waiting for the Map & Mode Sheet to close if the player opened it */
   _afterSheet(fn, ms) {
-    setTimeout(() => {
+    this._cancelVictoryTimer();
+    this._victoryTimer = setTimeout(() => {
+      this._victoryTimer = null;
       if (this.uiState.sheetOpen) this._afterSheet(fn, 200);
       else fn();
     }, ms);
@@ -326,8 +446,16 @@ class SolsticeApp {
 
   loadWorldConfig(config, withWarp = false) {
     this._cancelAutoRewind();
+    this._cancelVictoryTimer();
+    this.audio.cancelScheduledEvents();
+    this._currentWorldConfig = config;
     this.world = createWorldFromConfig(config);
+    if (config.daily) {
+      this.world.daily = { ...config.daily };
+    }
     this.paused = false;
+    this._frameWarmup = 15;
+    this._slowFrameStreak = 0;
     this._undoStack.length = 0;
     this._redoStack.length = 0;
     this.uiState.dragInvalidPreview = null;
@@ -348,13 +476,21 @@ class SolsticeApp {
     this.hud.onWorldLoaded();
   }
 
-  loadCampaignLevel(index, withWarp = false) {
+  loadCampaignLevel(index, withWarp = false, options = {}) {
     const clamped = Math.max(0, Math.min(CAMPAIGN_LEVELS.length - 1, index));
+    if (!options.bypassLock && !this.isCampaignIndexUnlocked(clamped)) {
+      const actNum = CAMPAIGN_LEVELS[clamped]?.act || 2;
+      const info = this.getActUnlocks().acts[actNum];
+      this.hud.showToast(`Locked · ${info.lockText} (${info.prevCleared}/${info.prevTotal} cleared)`, 2600);
+      return false;
+    }
     this.currentLevelIndex = clamped;
     this.loadWorldConfig(CAMPAIGN_LEVELS[clamped], withWarp);
+    return true;
   }
 
   startCosmicDrift(completedStreak = null, withWarp = true, customSeed = null) {
+    this._dailyPracticeRun = null;
     if (completedStreak !== null) {
       this.driftState.streak = Math.max(0, completedStreak);
       this._saveJSON(STORAGE_KEYS.DRIFT, this.driftState);
@@ -364,6 +500,35 @@ class SolsticeApp {
     const cfg = generateDriftSector(sectorNum, seed);
     this.loadWorldConfig(cfg, withWarp);
     this.hud.showToast(`Cosmic Drift · Constellation #${sectorNum} (Streak ${this.driftState.streak || 0})`, 2200);
+  }
+
+  startDailyDrift(stageIndex = null, withWarp = true, practice = false, targetDate = new Date()) {
+    const daily = this.getTodayDailyState();
+    const dateKey = getDailyDateKey(targetDate);
+    const isPractice = Boolean(practice || daily.completed);
+    const stage = stageIndex !== null
+      ? Math.max(0, Math.min(DAILY_STAGES - 1, stageIndex))
+      : (isPractice ? 0 : Math.max(0, Math.min(DAILY_STAGES - 1, daily.stage || 0)));
+
+    if (isPractice && stage === 0) {
+      this._dailyPracticeRun = {
+        date: dateKey,
+        stageShots: [],
+        totalShots: 0,
+        oneShotSolves: 0,
+        motesCollected: 0,
+      };
+    }
+
+    const cfg = generateDailySector(dateKey, stage);
+    cfg.daily.practice = isPractice;
+    this.loadWorldConfig(cfg, withWarp);
+    // Restore persisted shot count for an in-progress official daily stage so reload cannot farm 1-Shot Clean
+    if (!isPractice && daily.date === dateKey && (daily.stage || 0) === stage && daily.currentStageShots > 0) {
+      this.world.shotsFired = daily.currentStageShots;
+      this.hud.syncAll();
+    }
+    this.hud.showToast(`Daily Constellation ${stage + 1}/${DAILY_STAGES} · ${dateKey} UTC`, 2300);
   }
 
   loadSandboxPreset(index) {
@@ -386,12 +551,33 @@ class SolsticeApp {
   nextLevel() {
     if (this.world.mode === 'campaign') {
       if (this.currentLevelIndex < CAMPAIGN_LEVELS.length - 1) {
-        this.loadCampaignLevel(this.currentLevelIndex + 1, true);
+        const nextIdx = this.currentLevelIndex + 1;
+        if (!this.isCampaignIndexUnlocked(nextIdx)) {
+          const actNum = CAMPAIGN_LEVELS[nextIdx]?.act || 2;
+          const info = this.getActUnlocks().acts[actNum];
+          this.hud.showToast(`Act ${actNum === 2 ? 'II' : 'III'} Locked · ${info.lockText} (${info.prevCleared}/${info.prevTotal} cleared)`, 2800);
+          this.hud.openMapModal('campaign');
+          return;
+        }
+        this.loadCampaignLevel(nextIdx, true);
       } else if (this.world.status === 'won') {
         this.startCosmicDrift(0, true);
         this.hud.showToast('All 18 Solstice Sectors Awakened! Entering Endless Cosmic Drift ✦', 3600);
       }
     } else if (this.world.mode === 'drift') {
+      if (this.world.daily) {
+        if (this.world.status === 'won' && this.world.daily.stageIndex < DAILY_STAGES - 1) {
+          this.startDailyDrift(
+            this.world.daily.stageIndex + 1,
+            true,
+            Boolean(this.world.daily.practice),
+            this.world.daily.dateKey
+          );
+        } else {
+          this.startCosmicDrift(null, true);
+        }
+        return;
+      }
       if (this.world.status !== 'won') {
         // Skipping an uncompleted Drift sector resets current streak (preserving bestStreak)
         this.driftState.streak = 0;
@@ -459,6 +645,7 @@ class SolsticeApp {
 
   onWorldEdited() {
     this._cancelAutoRewind();
+    this.world.nearMissMarker = null;
     if ((this.world.mode === 'campaign' || this.world.mode === 'drift') &&
         !this.world.continuousFlow &&
         (this.world.status === 'flying' || this.world.status === 'failed')) {
@@ -470,19 +657,34 @@ class SolsticeApp {
 
   triggerLaunch() {
     this._cancelAutoRewind();
+    this._cancelVictoryTimer();
     this.audio.unlock();
+    this.audio.cancelScheduledEvents();
     this.hud.hideHint(); // coach-marks bow out at launch
     const w = this.world;
+    w.nearMissMarker = null;
     if (w.mode === 'campaign' || w.mode === 'drift') {
-      if (w.status === 'flying' || w.status === 'failed' || w.status === 'won') {
+      if (w.status === 'won') {
+        w.shotsFired = 0;
+        resetFlight(w, false);
+        this.hud.closeModals();
+      } else if (w.status === 'flying' || w.status === 'failed') {
         resetFlight(w, true);
         this.hud.closeModals();
       }
     }
     this.paused = false;
     this._events.length = 0;
-    for (const em of w.emitters) {
-      launchFromEmitter(w, em, this._events);
+    w.emitters.forEach((em, idx) => {
+      launchFromEmitter(w, em, this._events, idx === 0);
+    });
+    // Persist official daily stage shot count so page refresh cannot reset shots for 1-Shot Clean
+    if (w.daily && !w.daily.practice) {
+      const daily = this.getTodayDailyState();
+      if (daily.date === w.daily.dateKey && (daily.stage || 0) === w.daily.stageIndex && !daily.completed) {
+        daily.currentStageShots = Math.max(daily.currentStageShots || 0, w.shotsFired || 0);
+        this._saveJSON(STORAGE_KEYS.DAILY, daily);
+      }
     }
     this._processEvents(this._events);
     this.hud.syncAll();
@@ -490,11 +692,52 @@ class SolsticeApp {
 
   resetCurrentFlight() {
     this._cancelAutoRewind();
+    this._cancelVictoryTimer();
+    this.audio.cancelScheduledEvents();
     resetFlight(this.world, true);
     this.webgl.clearParticles();
     this._predictionDirty = true;
     this.hud.closeModals();
     this.hud.syncAll();
+  }
+
+  /** Replay sector from a fresh attempt (cleanly resets shotsFired = 0 in Campaign / Practice) */
+  replayCurrentSector() {
+    this._cancelAutoRewind();
+    this._cancelVictoryTimer();
+    this.audio.cancelScheduledEvents();
+
+    // Official Daily runs cannot zero shots mid-journey or re-credit stages inside the glide window
+    if (this.world?.daily && !this.world.daily.practice) {
+      if (this.world.status === 'won' && this.world.daily.stageIndex === DAILY_STAGES - 1) {
+        this.startDailyDrift(0, false, true, this.world.daily.dateKey);
+      } else {
+        this.resetCurrentFlight();
+      }
+      return;
+    }
+
+    if (this.world?.daily && this.world.status === 'won' && this.world.daily.stageIndex === DAILY_STAGES - 1) {
+      this.startDailyDrift(0, false, true, this.world.daily.dateKey);
+      return;
+    }
+
+    // Preserve driftCredited so replaying a won Endless Drift sector cannot farm streak
+    const wasDriftCredited = Boolean(this.world?.mode === 'drift' && this.world?.driftCredited);
+    if (this.world) {
+      this.world.shotsFired = 0;
+    }
+    if (this._currentWorldConfig) {
+      this.loadWorldConfig(this._currentWorldConfig, false);
+      if (wasDriftCredited) this.world.driftCredited = true;
+    } else {
+      resetFlight(this.world, false);
+      this.world.shotsFired = 0;
+      if (wasDriftCredited) this.world.driftCredited = true;
+      this._predictionDirty = true;
+      this.hud.closeModals();
+      this.hud.syncAll();
+    }
   }
 
   clearSandboxProbes() {
@@ -558,6 +801,9 @@ class SolsticeApp {
   }
 
   capturePostcard() {
+    // Synchronous WebGL render right before drawImage (preserveDrawingBuffer is false for GPU performance)
+    this.webgl.render(this.world, this.camera, this._elapsed);
+
     const out = document.createElement('canvas');
     out.width = this.glCanvas.width;
     out.height = this.glCanvas.height;
@@ -588,6 +834,11 @@ class SolsticeApp {
   }
 
   _processEvents(events) {
+    const isAutoStream =
+      this.world.mode === 'sandbox'
+        ? this.world.emitters.some(e => (e.streamInterval || 0) > 0)
+        : Boolean(this.world.continuousFlow);
+
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       const pan = this._worldPan(ev.x ?? 0);
@@ -629,7 +880,7 @@ class SolsticeApp {
         }
         case 'mirror': {
           this.audio.playMirrorBounce(ev.mirror.noteIndex || 3, pan, ev.combo || 1);
-          this.webgl.triggerPulse(0.007, 3.2);
+          if (!isAutoStream) this.webgl.triggerPulse(0.003, 0);
           this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.82, [0.95, 0.52, 1.0]);
           this.webgl.spawnParticles(ev.x, ev.y, 34, {
             speedMin: 55,
@@ -646,8 +897,10 @@ class SolsticeApp {
         }
         case 'photon_skim': {
           this.audio.playPhotonSkim(pan);
-          this._triggerJuiceDip(0.55);
-          this.webgl.triggerPulse(0.011, 5.2);
+          if (!isAutoStream) {
+            this._triggerJuiceDip(0.55);
+            this.webgl.triggerPulse(0.007, 4.8);
+          }
           this.webgl.addSpacetimeRipple(ev.x, ev.y, 1.05, [1.0, 0.72, 0.28]);
           this.webgl.spawnParticles(ev.x, ev.y, 50, {
             speedMin: 65,
@@ -690,7 +943,6 @@ class SolsticeApp {
         }
         case 'wormhole': {
           this.audio.playWormhole(pan);
-          this._triggerJuiceDip(0.58);
           const wc = WORMHOLE_COLORS[ev.from.colorIndex % WORMHOLE_COLORS.length];
           this.webgl.addSpacetimeRipple(ev.entryX, ev.entryY, 0.85, wc.rgb);
           this.webgl.addSpacetimeRipple(ev.exitX, ev.exitY, 1.0, wc.rgb);
@@ -698,12 +950,11 @@ class SolsticeApp {
           this.overlay.addRing(ev.exitX, ev.exitY, 98, wc.hex, 0.68, 2.4);
           this.webgl.spawnParticles(ev.entryX, ev.entryY, 30, { speedMin: 40, speedMax: 160, color: wc.rgb });
           this.webgl.spawnParticles(ev.exitX, ev.exitY, 40, { speedMin: 55, speedMax: 210, color: wc.rgb });
-          this.webgl.triggerPulse(0.008, 3.2);
+          if (!isAutoStream) this.webgl.triggerPulse(0.004, 0);
           break;
         }
         case 'split': {
           this.audio.playSplit(pan);
-          this._triggerJuiceDip(0.55);
           this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.92, [0.76, 0.92, 1.0]);
           this.overlay.addRing(ev.x, ev.y, 92, '#b8ecff', 0.58, 2.1);
           this.webgl.spawnParticles(ev.x, ev.y, 38, {
@@ -717,8 +968,8 @@ class SolsticeApp {
         case 'beacon_ignite': {
           const litCount = this.world.beacons.filter(b => b.ignited).length;
           this.audio.playBeaconIgnite(litCount - 1, pan);
-          this._triggerJuiceDip(0.38);
-          this.webgl.triggerPulse(0.013, 6.2);
+          this._triggerJuiceDip(0.40);
+          this.webgl.triggerPulse(0.012, 5.8);
           this.webgl.addSpacetimeRipple(ev.x, ev.y, 1.35, [1.0, 0.88, 0.44]);
           this.overlay.addRing(ev.x, ev.y, 185, '#ffe394', 1.05, 3.0);
           this.overlay.addRing(ev.x, ev.y, 118, '#38f5c7', 0.78, 2.0);
@@ -736,7 +987,7 @@ class SolsticeApp {
         }
         case 'event_horizon': {
           this.audio.playEventHorizon(pan);
-          this.webgl.triggerPulse(0.014, 6.5);
+          if (!isAutoStream) this.webgl.triggerPulse(0.006, 0);
           this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.95, [1.0, 0.36, 0.16]);
           this.overlay.addRing(ev.x, ev.y, 72, '#ff7b3b', 0.58, 2.3);
           this.webgl.spawnParticles(ev.x, ev.y, 44, {
@@ -749,7 +1000,7 @@ class SolsticeApp {
         }
         case 'impact': {
           this.audio.playImpact(pan);
-          this.webgl.triggerPulse(0.006, 3.8);
+          if (!isAutoStream) this.webgl.triggerPulse(0.003, 0);
           this.webgl.addSpacetimeRipple(ev.x, ev.y, 0.48, [1.0, 0.65, 0.32]);
           this.overlay.addRing(ev.x, ev.y, 56, '#ffad66', 0.48, 1.9);
           this.webgl.spawnParticles(ev.x, ev.y, 32, {
@@ -759,30 +1010,72 @@ class SolsticeApp {
           });
           break;
         }
+        case 'escaped': {
+          const cx = Math.max(-560, Math.min(560, ev.x));
+          const cy = Math.max(-340, Math.min(340, ev.y));
+          this.overlay.addRing(cx, cy, 52, '#78c8ff', 0.48, 1.5);
+          this.webgl.addSpacetimeRipple(cx, cy, 0.36, [0.42, 0.78, 1.0]);
+          break;
+        }
         case 'sector_complete': {
           this.audio.playSectorComplete();
           const w = this.world;
-          const collected = w.motes.filter(m => m.collected).length;
-          let stars = 1;
-          if (w.motes.length === 0 || collected >= 2 || w.placedNodes <= w.parNodes) stars = 2;
-          if (w.motes.length > 0 && collected === w.motes.length) stars = 3;
-          else if (w.motes.length === 0 && w.placedNodes <= w.parNodes) stars = 3;
 
-          const rank = (stars === 3 && w.maxFlowCombo >= 5) ? 'S+' : (stars === 3 ? 'S' : (stars === 2 ? 'A' : 'B'));
+          // Transcendent clear sequence: expanding golden-cyan constellation shockwave + gentle zoom pull-back
+          let cx = 0;
+          let cy = 0;
+          if (w.beacons.length > 0) {
+            for (const bc of w.beacons) {
+              cx += bc.x;
+              cy += bc.y;
+            }
+            cx /= w.beacons.length;
+            cy /= w.beacons.length;
+          }
+          this._triggerJuiceDip(0.45);
+          this.webgl.triggerPulse(0.011, 4.4);
+          this.webgl.addSpacetimeRipple(cx, cy, 1.45, [1.0, 0.88, 0.46]);
+          this.webgl.addSpacetimeRipple(cx, cy, 1.05, [0.22, 0.96, 0.80]);
+          this.overlay.addConstellationShockwave(cx, cy, 430);
+          this.cameraTarget.zoom = Math.max(0.24, this.cameraTarget.zoom * 0.96);
+
+          const flight = evaluateFlightMedals(w, this.settings);
 
           if (w.mode === 'campaign') {
-            const prev = this.progress[w.id]?.stars || 0;
-            const prevRank = this.progress[w.id]?.rank || '';
-            const bestRank = (rank === 'S+' || prevRank === 'S+') ? 'S+' : (rank === 'S' || prevRank === 'S') ? 'S' : rank;
-            if (stars >= prev) {
-              this.progress[w.id] = { stars: Math.max(stars, prev), rank: bestRank };
-              this._saveJSON(STORAGE_KEYS.PROGRESS, this.progress);
-            }
+            const merged = mergeSectorProgress(this.progress[w.id], flight);
+            this.progress[w.id] = merged.record;
+            this._saveJSON(STORAGE_KEYS.PROGRESS, this.progress);
+            this.hud.syncAll();
+
             this._afterSheet(() => {
               if (this.world === w && w.status === 'won') {
-                this.hud.showVictory(w, stars, rank);
+                this.hud.showVictory(w, merged);
               }
-            }, 950);
+            }, 450);
+          } else if (w.mode === 'drift' && w.daily) {
+            if (!w.driftCredited) {
+              w.driftCredited = true;
+              const summary = this._recordDailyStageClear(w, flight);
+              if (w.daily.stageIndex < DAILY_STAGES - 1) {
+                const shotLabel = flight.shots === 1 ? '1-Shot Clean!' : `${flight.shots} shots`;
+                this.hud.showToast(
+                  `✦ Daily ${w.daily.stageIndex + 1}/${DAILY_STAGES} Ignited (${shotLabel}) · Warping to ${w.daily.stageIndex + 2}/${DAILY_STAGES}...`,
+                  2100
+                );
+                this._afterSheet(() => {
+                  if (this.world === w && w.status === 'won') {
+                    this.startDailyDrift(w.daily.stageIndex + 1, true, Boolean(w.daily.practice), w.daily.dateKey);
+                  }
+                }, 1250);
+              } else {
+                this.hud.syncAll();
+                this._afterSheet(() => {
+                  if (this.world === w && w.status === 'won') {
+                    this.hud.showDailyVictory(w, summary);
+                  }
+                }, 450);
+              }
+            }
           } else if (w.mode === 'drift') {
             // Seamless hypnotic Cosmic Drift hyperspace auto-glide!
             // Guard per-world so resetting inside the auto-advance window cannot farm streak.
@@ -794,7 +1087,10 @@ class SolsticeApp {
                 this.driftState.bestStreak = completedStreak;
               }
               this._saveJSON(STORAGE_KEYS.DRIFT, this.driftState);
-              this.hud.showToast(`✦ Constellation #${completedStreak} Awakened · Rank ${rank} · Gliding deeper...`, 2000);
+              const tag = flight.resonance
+                ? 'Resonance Clear'
+                : (flight.stardust ? 'All Stardust' : 'Beacon Lit');
+              this.hud.showToast(`✦ Constellation #${completedStreak} Awakened · ${tag} · Gliding deeper...`, 2000);
             }
             this._afterSheet(() => {
               if (this.world === w && w.status === 'won') {
@@ -805,7 +1101,12 @@ class SolsticeApp {
           break;
         }
         case 'flight_ended': {
-          this.hud.showToast(ev.reason || 'Signal lost — adjust aim or press Space to relaunch', 2600);
+          const miss = ev.closestApproach;
+          this.audio.playFlightFailed(this._worldPan(miss?.x ?? 0));
+          const missHint = (miss && miss.minDist <= PHYSICS.NEAR_MISS_MAX_DIST)
+            ? ` · Missed by ${Math.max(1, Math.round(miss.minDist))} u`
+            : '';
+          this.hud.showToast(`${ev.reason || 'Signal lost — adjust aim or press Space to relaunch'}${missHint}`, 2600);
           if (this.world.mode === 'campaign' || this.world.mode === 'drift') {
             this._scheduleAutoRewind(this.world);
           }
@@ -815,10 +1116,113 @@ class SolsticeApp {
     }
   }
 
+  _recordDailyStageClear(world, flight) {
+    const dateKey = world.daily.dateKey;
+    const stageIdx = world.daily.stageIndex;
+    const daily = this.getTodayDailyState();
+    // Guard against UTC midnight rollover leaking yesterday's clear into today's record
+    const isStaleDate = daily.date !== dateKey;
+    const isPractice = Boolean(world.daily.practice) || isStaleDate;
+
+    if (isPractice) {
+      const run = (this._dailyPracticeRun && this._dailyPracticeRun.date === dateKey)
+        ? this._dailyPracticeRun
+        : {
+            date: dateKey,
+            stageShots: [],
+            stageMotes: [],
+            totalShots: 0,
+            oneShotSolves: 0,
+            motesCollected: 0,
+          };
+      run.stageMotes = Array.isArray(run.stageMotes) ? run.stageMotes : [];
+      run.stageShots[stageIdx] = flight.shots;
+      run.stageMotes[stageIdx] = flight.collectedMotes;
+      run.totalShots = run.stageShots.reduce((a, b) => a + (b || 0), 0);
+      run.oneShotSolves = run.stageShots.filter(s => s === 1).length;
+      run.motesCollected = run.stageMotes.reduce((a, b) => a + (b || 0), 0);
+      this._dailyPracticeRun = run;
+
+      let isNewBestShots = false;
+      if (stageIdx === DAILY_STAGES - 1 && !isStaleDate) {
+        const prevBest = daily.bestShots ?? daily.totalShots;
+        if (prevBest && run.totalShots < prevBest) {
+          daily.bestShots = run.totalShots;
+          daily.oneShotSolves = Math.max(daily.oneShotSolves || 0, run.oneShotSolves);
+          daily.motesCollected = Math.max(daily.motesCollected || 0, run.motesCollected);
+          this._saveJSON(STORAGE_KEYS.DAILY, daily);
+          isNewBestShots = true;
+        }
+      }
+      return { ...run, isNewBestShots };
+    }
+
+    daily.stageShots = Array.isArray(daily.stageShots) ? daily.stageShots : [];
+    daily.stageMotes = Array.isArray(daily.stageMotes) ? daily.stageMotes : [];
+    // Idempotency guard: never re-record an already-cleared official stage or regress progress
+    if (daily.stageShots[stageIdx] != null || stageIdx < (daily.stage || 0)) {
+      return { ...daily, isNewBestShots: false };
+    }
+
+    daily.stageShots[stageIdx] = flight.shots;
+    daily.stageMotes[stageIdx] = flight.collectedMotes;
+    daily.totalShots = daily.stageShots.reduce((a, b) => a + (b || 0), 0);
+    daily.oneShotSolves = daily.stageShots.filter(s => s === 1).length;
+    daily.motesCollected = daily.stageMotes.reduce((a, b) => a + (b || 0), 0);
+    daily.stage = Math.max(daily.stage || 0, stageIdx + 1);
+    daily.currentStageShots = 0;
+    if (stageIdx >= DAILY_STAGES - 1) {
+      daily.completed = true;
+      daily.bestShots = daily.bestShots == null
+        ? daily.totalShots
+        : Math.min(daily.bestShots, daily.totalShots);
+    }
+    this._saveJSON(STORAGE_KEYS.DAILY, daily);
+    return { ...daily, isNewBestShots: false };
+  }
+
+  _updateAdaptiveQuality(rawFrameMs) {
+    if (document.hidden || this.paused || this.uiState.sheetOpen || this.uiState.titleOpen) return;
+    if (this._frameWarmup > 0) {
+      this._frameWarmup--;
+      return;
+    }
+    const clampedMs = Math.min(120, Math.max(1, rawFrameMs));
+    this._frameTimes[this._frameCursor] = clampedMs;
+    this._frameCursor = (this._frameCursor + 1) % this._frameTimes.length;
+
+    if (this._qualityLockedByUser) return;
+    const curQ = this.settings.quality || 'ultra';
+    if (curQ !== 'ultra' && curQ !== 'high') return;
+
+    let sum = 0;
+    for (let i = 0; i < this._frameTimes.length; i++) sum += this._frameTimes[i];
+    const avgMs = sum / this._frameTimes.length;
+
+    if (avgMs > 24.0) {
+      this._slowFrameStreak += 1;
+      if (this._slowFrameStreak >= 90) {
+        const nextTier = curQ === 'ultra' ? 'high' : 'balanced';
+        this._slowFrameStreak = 0;
+        this._frameTimes.fill(16.67);
+        this._frameWarmup = 20;
+        this.settings.quality = nextTier;
+        this.webgl.setQuality(nextTier);
+        this.hud.syncAll();
+        const label = nextTier === 'high' ? 'High (1.5×)' : 'Balanced (1×)';
+        this.hud.showToast(`Render quality stepped to ${label} for smooth 60 FPS`, 2400);
+      }
+    } else {
+      this._slowFrameStreak = 0;
+    }
+  }
+
   _loop(now) {
-    const rawDt = Math.min(0.05, (now - this._lastFrameTime) / 1000);
+    const rawFrameMs = now - this._lastFrameTime;
+    const rawDt = Math.min(0.05, Math.max(0, rawFrameMs) / 1000);
     this._lastFrameTime = now;
     this._elapsed += rawDt;
+    this._updateAdaptiveQuality(rawFrameMs);
 
     // Smooth camera interpolation (silky Fit, Drift transitions & pan/zoom)
     const camLerp = Math.min(1, rawDt * 7.5);
@@ -891,7 +1295,15 @@ class SolsticeApp {
     this.uiState.stargazer = Boolean(this.settings.stargazer);
     this.uiState.hideAim = this.uiState.titleOpen || (this.world.mode !== 'sandbox' && this.world.status === 'flying' && !this.world.continuousFlow);
 
-    if (shouldShowPred && (this._predictionDirty || this.world.liveOrbit || this.world.mode === 'sandbox' || this.world.continuousFlow)) {
+    // Skip redundant per-frame predictTrajectory in static Sandbox sessions (no dynamic bodies / pulsars / live stream)
+    const hasTimeVaryingField = this.world.bodies.some(
+      b => b.dynamic || b.type === BODY_TYPES.PULSAR
+    );
+    const needsContinuousPred =
+      Boolean(this.world.continuousFlow) ||
+      ((this.world.liveOrbit || this.world.mode === 'sandbox') && hasTimeVaryingField);
+
+    if (shouldShowPred && (this._predictionDirty || needsContinuousPred)) {
       // `track` keeps the lead probe's full path (its on-screen trail drops the oldest samples)
       this._prediction = predictTrajectory(this.world, PHYSICS.PREDICT_STEPS, { track: true });
       this._predictionDirty = false;

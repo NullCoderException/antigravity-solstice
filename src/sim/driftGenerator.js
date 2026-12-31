@@ -184,6 +184,68 @@ function clearOfMirrors(cfg, x, y, pad) {
   return true;
 }
 
+/** Number of constellations in each UTC Daily Constellation Journey */
+export const DAILY_STAGES = 3;
+
+/** Canonical UTC date string ("YYYY-MM-DD") for Daily Constellation seeds & persistence */
+export function getDailyDateKey(date = new Date()) {
+  if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+    return date.trim();
+  }
+  const d = date instanceof Date ? date : new Date(date);
+  const year = d.getUTCFullYear();
+  const month = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Deterministic 32-bit unsigned seed derived from UTC YYYY-MM-DD (and optional stage 0..2).
+ */
+export function getDailyDriftSeed(date = new Date(), stageIndex = 0) {
+  const dateKey = getDailyDateKey(date);
+  const stage = Math.max(0, Math.floor(stageIndex));
+  const key = stage === 0
+    ? `SOLSTICE_DAILY:${dateKey}`
+    : `SOLSTICE_DAILY:${dateKey}:STAGE_${stage}`;
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return (h >>> 0) || 1;
+}
+
+/**
+ * Generate one stage (`0..DAILY_STAGES-1`) of the deterministic UTC Daily Constellation Journey.
+ */
+export function generateDailySector(date = new Date(), stageIndex = 0) {
+  const dateKey = getDailyDateKey(date);
+  const stage = Math.max(0, Math.min(DAILY_STAGES - 1, Math.floor(stageIndex)));
+  const seed = getDailyDriftSeed(dateKey, stage);
+  // Streak 1, 3, 5 scales gentle challenge across the 3-constellation daily set
+  const streakEquivalent = stage * 2 + 1;
+  const cfg = generateDriftSector(streakEquivalent, seed);
+  cfg.id = `daily-${dateKey}-${stage + 1}`;
+  cfg.code = `DAILY ${stage + 1}/${DAILY_STAGES}`;
+  cfg.subtitle = `Daily Constellation · ${dateKey} · Stage ${stage + 1} of ${DAILY_STAGES}`;
+  cfg.hint = stage < DAILY_STAGES - 1
+    ? `Daily Constellation ${stage + 1}/${DAILY_STAGES} (${dateKey} UTC) — ignite the beacon in as few shots as possible!`
+    : `Final Daily Constellation ${DAILY_STAGES}/${DAILY_STAGES} (${dateKey} UTC) — complete today's astral journey!`;
+  cfg.daily = {
+    dateKey,
+    stageIndex: stage,
+    totalStages: DAILY_STAGES,
+    seed,
+  };
+  return cfg;
+}
+
 /**
  * Construct and mathematically verify a fresh Cosmic Drift sector for `streak` (1-indexed).
  * The returned config carries `drift: { archetype, archetypeName, bendDeg, aimOffsetDeg, solution }`.

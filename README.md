@@ -1,13 +1,15 @@
-# ANTIGRAVITY // SOLSTICE — v2.3 Hypernova Edition
+# ANTIGRAVITY // SOLSTICE — v2.4 Sculptural Flow Edition
 
 > *A Psychedelic Flow-State Relativistic Gravity Puzzle & Audio-Reactive Harmonic Orrery*
-> *Zero external dependencies — pure WebGL2 HDR GLSL, 4th-order Yoshida symplectic physics, real-time FFT audio-visual synesthesia, and procedural Web Audio synthesis.*
+> *Zero external dependencies — pure WebGL2 HDR GLSL, 4th-order Yoshida symplectic physics, real-time FFT audio-visual synesthesia, and quantized procedural Web Audio synthesis.*
+
+### **[✦ Play Live on GitHub Pages → `https://nullcoderexception.github.io/merry-christmas-agy/`](https://nullcoderexception.github.io/merry-christmas-agy/)**
 
 ![ANTIGRAVITY // SOLSTICE Title Screen](docs/screenshots/01_title.png)
 
 ## Quick Start
 
-No build step, no `npm install`, no CDN dependencies — runs offline in any modern browser (Chrome, Safari, Firefox):
+Play immediately online at **[nullcoderexception.github.io/merry-christmas-agy](https://nullcoderexception.github.io/merry-christmas-agy/)**, or run locally with zero build step, zero `npm install`, and zero CDN dependencies in any modern browser (Chrome, Safari, Firefox):
 
 ```bash
 ./launch.sh
@@ -24,38 +26,51 @@ python3 -m http.server 8088
 
 ## Highlights & Gallery
 
+### Serene 3-Layer HUD & Combo 1 Tapered Trajectory Preview
+A whisper-quiet **Serene 3-Layer Observatory HUD** keeps the cosmos center-stage:
+- **Layer 1 (Play Surface)**: Sector pill, frameless diegetic objective pips, capsule launch dock, and a **non-blocking bottom victory strip** that leaves the ignited supernova constellation completely unobstructed.
+- **Layer 2 (Live Observatory Drawer `⚙`)**: Real-time atmosphere themes, musical scales, render quality, **Stargazer short-preview mode**, and live **Unlock All Sectors** override.
+- **Layer 3 (Architect Rail & Near-Node Popover)**: Collapsible sandbox palette, tactile mass-ring knobs, and smart collision-avoiding node popovers.
+- **Combo 1 Tapered Preview & Near-Miss Telemetry**: Bright launch geodesics smoothly taper to a 22% whisper over the 8 s lookahead window (or truncate at 600 u / first prism, portal, or mirror in **Stargazer Mode**), paired with closest-approach near-miss range markers (`Missed by 14 u`) beside the ghost trail.
+
+![SOL-01 First Light](docs/screenshots/02_sol01.png)
+
 ### Gargantua-Grade Relativistic Black Holes & Chromatic Lensing
-Twin orbiting singularities with 360° Doppler-beamed accretion disks, gravitationally bent Einstein arches, chromatic lensing dispersion, Schwarzschild event horizons, and photon-sphere slingshot boosts:
+Twin orbiting singularities with 360° Doppler-beamed accretion disks, gravitationally bent Einstein arches, chromatic lensing dispersion, Schwarzschild event horizons, photon-sphere `+6%` slingshot boosts, and soft-capped HDR stream ribbons that keep long-running Sandbox singularities crystal-clear:
 
 ![Binary Singularities](docs/screenshots/07_sandbox_binary_bh.png)
 
-### Harmonic Pulsars, Phase Mirrors & Act III: Astral Ascension
-Breathing neutron-star **Harmonic Pulsars** with rotating polar relativistic jets and shimmering **Phase Mirrors** that reflect curved starlight geodesics across **18 hand-crafted Campaign sectors** spanning 3 luminous Acts:
+### Harmonic Pulsars, Phase Mirrors & Soft-Gated 3-Act Campaign
+Breathing neutron-star **Harmonic Pulsars** with rotating polar relativistic jets and shimmering **Resonant Phase Mirrors** across **18 hand-crafted Campaign sectors** spanning 3 soft-gated Acts (*First Light*, *Celestial Resonance*, *Astral Ascension* — unlocking each new Act after clearing 4 of 6 sectors):
 
 ![Harmonic Pulsar Heartbeat](docs/screenshots/05_sol14_pulsar.png)
 
 ### Mirror Kaleidoscope & Transcendence
-Split starlight through iridescent **Crystal Prisms**, bounce chromatic rays through **Phase Mirror** chambers, weave around **Antigravity Repulsors** and **Einstein-Rosen Wormholes**, and ignite entire constellations:
+Split starlight through iridescent **Crystal Prisms**, bounce chromatic rays through **Phase Mirror** chambers, weave around **Antigravity Repulsors** and **Einstein-Rosen Wormholes**, and earn **3 Independent Mastery Medals** per sector:
+1. **✦ Ignite** — Clear all Solstice Beacons, required Harmonic Gates, and resonant Phase Mirrors.
+2. **❖ Stardust** — Gather all 3 Stardust Motes in the clearing flight.
+3. **◎ Precision** — Clear within node par (`placedNodes ≤ parNodes`) and launch budget (`shotsFired ≤ parShots`).
+- Plus bonus **✧ Resonance Mark** (all 3 medals in a single clearing flight) and **☾ Stargazer Crest** (cleared with Stargazer short preview enabled).
 
 ![Mirror Kaleidoscope](docs/screenshots/08_sandbox_mirror_kaleido.png)
 
 ![SOL-18 Transcendence](docs/screenshots/06_sol18_transcendence.png)
 
-### Endless Cosmic Drift (Procedural Zen Flow)
-Procedurally generated, mathematically solver-verified gravity puzzles with seamless hyperspace warp transitions and uninterrupted synesthetic audio:
+### Zen Endless Cosmic Drift & UTC Daily Constellation
+Glide across endless solver-verified procedural constellations with zero game-over pressure, or take on the deterministic **3-Stage UTC Daily Constellation Journey** (`YYYY-MM-DD` seed shared worldwide, tracking total shots and 1-shot cleans):
 
 ![Cosmic Drift Endless Zen](docs/screenshots/09_cosmic_drift.png)
 
 ---
 
-## What's Inside v2.3 Hypernova Edition
+## Architecture — v2.4 Sculptural Flow Edition
 
 | Subsystem | File | Highlights |
 |---|---|---|
-| **Symplectic Physics Engine** | [`src/sim/physics.js`](src/sim/physics.js) | Fixed 120 Hz 4th-order Yoshida symplectic integrator (2× probe sub-stepping, `5.33e-10` relative energy drift on the Chenciner–Montgomery Figure-8 3-body orbit), real-time lockstep trajectory prediction across live orbiting binaries, **Harmonic Pulsars** (oscillating gravitational mass), **Phase Mirrors** (specular curved-spacetime reflection), photon-sphere boosts, wormholes, prisms, harmonic gates, solar wind, and live **Flow Resonance** combo & constellation link tracking. |
-| **Psychedelic WebGL2 HDR Engine** | [`src/render/webglEngine.js`](src/render/webglEngine.js), [`src/render/shaders.js`](src/render/shaders.js) | 4-pass HDR pipeline (`RGBA16F` with graceful `RGBA8` fallback): Pass 1 domain-warped volumetric aurora nebulae, 4 switchable Visual Themes (*Hypernova*, *Solstice*, *Biolume*, *Cathedral*), real-time audio-reactive shader uniforms, up to 12 propagating **Gravitational Wave Ripples**, chromatic gravitational lensing, and warped geodesic fabric; Pass 2 liquid-plasma HDR ribbon trails + 6,144 GPU star-flare particles; Pass 3 procedural celestial bodies (Gargantua black holes, polar-jet pulsars, Voronoi crystal-veined obsidian monoliths, sacred-geometry antigravity mandalas, lit 3D planets, wormholes, prisms, supernova beacons); Pass 4 Dual-Kawase bloom + vibrance-preserving ACES Filmic tone mapping + hyperspace warp. |
-| **Celestia Synesthetic Audio** | [`src/audio/celestiaAudio.js`](src/audio/celestiaAudio.js) | 100% real-time Web Audio synthesizer with live `AnalyserNode` FFT bands driving WebGL2 visuals, 3.4s shimmer hall convolution reverb, tempo-synced 108 BPM stereo ping-pong delay, 4-voice breathing cosmic pad, adaptive **Flow Pulse & Stardust Arpeggiator**, continuous "Gravitational Singing" flight voice, and 6 celestial scales (*Solstice Lydian*, *Winter Pentatonic*, *Kepler Minor*, *Cosmic Dorian*, *Nebula Hirajoshi*, *Astral Mixolydian*). |
-| **3-Act Campaign, Cosmic Drift & Architect Studio** | [`src/sim/levels.js`](src/sim/levels.js), [`src/sim/driftGenerator.js`](src/sim/driftGenerator.js), [`src/ui/hud.js`](src/ui/hud.js), [`src/ui/inputController.js`](src/ui/inputController.js) | **18 verified Campaign sectors** across 3 Acts with an interactive SVG Constellation Star Chart, **Cosmic Drift** endless procedural Zen mode, **8 Architect Sandbox Orreries**, full Undo/Redo (`⌘Z` / `⌘⇧Z`), Live Flow Stream (`L`), Cinema Mode (`H`), FX Atmosphere Popover, compact `#level=` URL v2 codec, and 1-click PNG Postcard export. |
+| **Symplectic Physics & Mastery Rules** | [`src/sim/physics.js`](src/sim/physics.js), [`src/sim/constants.js`](src/sim/constants.js) | Fixed 120 Hz 4th-order Yoshida symplectic integrator (2× probe sub-stepping, `5.33e-10` relative energy drift on the Chenciner–Montgomery Figure-8 3-body orbit), real-time lockstep trajectory prediction, **Harmonic Pulsars**, **Phase Mirrors**, photon-sphere boosts, wormholes, prisms, decaying `1.8 s` **Flow Resonance** combo chains, closest-approach near-miss telemetry, and 3-medal mastery + legacy progress migration. |
+| **Psychedelic WebGL2 HDR Engine** | [`src/render/webglEngine.js`](src/render/webglEngine.js), [`src/render/shaders.js`](src/render/shaders.js), [`src/render/overlayCanvas.js`](src/render/overlayCanvas.js) | 4-pass HDR pipeline (`RGBA16F` with `RGBA8` fallback, `preserveDrawingBuffer: false` fast-swap, zero-allocation `96,000`-vertex ribbon builder with Phase Mirror priority, soft-shoulder HDR haze clamping, and adaptive 60 FPS quality step-down): Pass 1 domain-warped volumetric aurora nebulae, 4 Visual Themes, 12 propagating **Gravitational Wave Ripples**, and Black Hole chromatic lensing; Pass 2 liquid-plasma ribbons + 6,144 GPU particles; Pass 3 procedural celestial bodies; Pass 4 Dual-Kawase bloom + ACES Filmic composite. |
+| **Quantized Celestia Web Audio** | [`src/audio/celestiaAudio.js`](src/audio/celestiaAudio.js) | 100% procedural Web Audio synthesizer with a drift-free **`ctx.currentTime` lookahead scheduler** (25 ms tick / 100 ms lookahead @ 108 BPM), **16th-note beat-grid quantization** (`≤ 70 ms` tactile cap) for harmonic cascades, cancellable chord sequences, soft descending crystalline fail chime, live `AnalyserNode` FFT bands driving WebGL2 shaders, 3.4 s shimmer hall convolution reverb, stereo ping-pong delay, 4-voice cosmic pad, continuous "Gravitational Singing" flight voice, and 6 celestial scales. |
+| **Campaign, Daily Drift & Serene HUD** | [`src/sim/levels.js`](src/sim/levels.js), [`src/sim/driftGenerator.js`](src/sim/driftGenerator.js), [`src/ui/hud.js`](src/ui/hud.js), [`src/ui/inputController.js`](src/ui/inputController.js) | **18 verified Campaign sectors** across 3 soft-gated Acts with an interactive SVG Constellation Star Chart, **Zen Endless Cosmic Drift** + deterministic **UTC Daily Constellation**, **8 Architect Sandbox Orreries**, full Undo/Redo (`⌘Z` / `⌘⇧Z`), Live Flow Stream (`L`), Cinema Mode (`H`), `#level=` URL v2 codec, and synchronous 1-click PNG Postcard export. |
 
 ---
 
@@ -63,30 +78,32 @@ Procedurally generated, mathematically solver-verified gravity puzzles with seam
 
 | Action | Input |
 |---|---|
-| **Aim & Set Launch Speed** | Drag the golden aim handle (or `←` `→` `↑` `↓`, hold `Shift` for ultra-fine 0.1° tuning) |
-| **Launch Light-Probe** | `Space` (or click **LAUNCH**) |
+| **Aim & Set Launch Speed** | Drag the golden aim handle (or `←` `→` `↑` `↓`, hold `Shift` for ultra-fine tuning) |
+| **Launch / Advance** | `Space` (launches probe, or advances to Next Sector on clear) |
 | **Sculpt Spacetime** | Drag movable Gravity Wells, Antigravity Repulsors & Phase Mirrors directly on canvas |
-| **Tune Mass / Rotate Mirror** | Scroll wheel directly over any movable node or mirror |
+| **Tune Mass / Rotate Mirror** | Drag the glowing mass-ring knob or scroll wheel over any movable node / mirror |
 | **Zoom & Pan Camera** | Scroll wheel over empty space to zoom; drag empty space to pan; `F` to frame-fit |
 | **Undo / Redo Edits** | `⌘Z` / `Ctrl+Z` · `⌘⇧Z` / `Ctrl+Y` |
 | **Remove Placed Node** | Right-click node or press `Delete` / `Backspace` |
-| **Time Dilation / Pause** | `[` / `]` (`0.25×`, `1×`, `2×`), `P` to pause/plan, `R` to reset flight |
-| **Flow & Observatory Modes** | `L` Live Flow Stream · `H` Cinema Mode · `G` Spacetime Grid · `M` Mute · `?` Guide |
+| **Reset / Replay / Time** | `R` reset flight (or replay on clear; `Shift+R` full sector replay), `P` pause, `[` / `]` (`0.25×`, `1×`, `2×`) |
+| **Observatory Modes** | `L` Live Flow Stream · `H` Cinema Mode · `G` Spacetime Grid · `M` Mute · `?` Guide |
 
 ---
 
-## Automated Verification
+## Automated Verification (Solver v2 & Visual QA)
 
-Every campaign sector (`SOL-01` through `SOL-18`), Cosmic Drift generator, symplectic energy conservation invariant, URL v2 codec, and WebGL2 render pass is verified by [`tests/run_qa.py`](tests/run_qa.py) & [`tests/solver.html`](tests/solver.html):
+Every campaign sector (`SOL-01` through `SOL-18`), N-body orbital choreography, Cosmic Drift & Daily seed generator, symplectic energy invariant, URL v2 codec, and WebGL2 render pass is verified by [`tests/run_qa.py`](tests/run_qa.py) and [`tests/solver.mjs`](tests/solver.mjs):
 
 ```bash
-python3 tests/run_qa.py all
+python3 tests/run_qa.py solver   # Solver v2 mathematical gate
+python3 tests/run_qa.py shots    # Headless WebGL2 gallery capture
+python3 tests/run_qa.py all      # Full QA suite
 ```
 
-- **18/18 Campaign sectors** across all 3 Acts mathematically verified solvable (zero trivial defaults)
-- **6/6 Cosmic Drift procedural constellations** mathematically verified solvable & non-trivial
-- **Three-Body Figure-8 symplectic energy conservation**: `5.33 × 10⁻¹⁰` relative drift
-- **URL level codec v2** (with Pulsars & Phase Mirrors): verified round-trip encoding/decoding
+- **18/18 Campaign sectors**: verified non-trivial (`defaultAim` never wins), solvable with all 3 Stardust Motes within `parNodes` & human aim/node tolerance boxes, mandatory signature mechanics enforced against 3,360-shot aim-only bypass sweeps
+- **3/3 Orbital stability proofs**: `SOL-07`, `SOL-16`, and Chenciner–Montgomery Figure-8 remain collision-free and bounded across 18 s (`5.33 × 10⁻¹⁰` relative energy drift)
+- **500/500 Cosmic Drift procedural seeds + Daily Constellations**: verified 100% solvable, human-tolerant, genuinely curved (`≥ 35°` geodesic deflection, mean `~67°`), zero default-aim or straight-at-beacon lazy wins
+- **URL level codec v2**: verified round-trip encoding/decoding for Pulsars, required Resonant Phase Mirrors, and custom emitter speed bounds
 
 ---
 

@@ -810,7 +810,11 @@ export class InputController {
 
     const key = e.key.toLowerCase();
     if (key === 'r') {
-      this.app.resetCurrentFlight();
+      if (this.app.world.status === 'won' || e.shiftKey) {
+        this.app.replayCurrentSector();
+      } else {
+        this.app.resetCurrentFlight();
+      }
     } else if (key === 'p') {
       this.app.togglePause();
     } else if (key === 'g') {

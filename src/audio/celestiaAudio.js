@@ -1,15 +1,24 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Celestia Synesthetic Procedural Audio Engine (v2.1)
+ * ANTIGRAVITY: SOLSTICE — Celestia Synesthetic Procedural Audio Engine (v2.4)
  *
  * 100% real-time Web Audio API synthesis (zero external audio files):
+ *  - Drift-free ctx.currentTime lookahead scheduler (25 ms tick, 100 ms lookahead @ 108 BPM)
+ *  - Smooth 16th-note beat-grid quantization (<= 70 ms max latency) for harmonic cascades
+ *  - Cancellable scheduled chord voices & timers on sector switch, reset, or mute
  *  - Real-time FFT AnalyserNode piping Bass/Mid/High envelopes into WebGL2 shaders
  *  - Tempo-synced Stereo Ping-Pong Delay + 3.4s Shimmer Hall Convolution Reverb
  *  - Evolving 4-voice cosmic pad with flow-reactive filter bloom
- *  - Adaptive 108 BPM hypnotic Flow Pulse & generative stardust arpeggios
  *  - Continuous "Gravitational Singing" probe flight voice tracking velocity & antigravity
  *  - 6 celestial scales (Solstice Lydian, Winter Pentatonic, Kepler Minor,
  *    Cosmic Dorian, Nebula Hirajoshi, Astral Mixolydian)
  */
+
+const BPM = 108;
+const EIGHTH_SEC = 30 / BPM;     // ~0.27778 s
+const SIXTEENTH_SEC = 15 / BPM;  // ~0.13889 s
+const SCHEDULER_MS = 25;
+const LOOKAHEAD_SEC = 0.10;      // 100 ms Web Audio schedule window
+const MAX_QUANTIZE_DELAY = 0.070; // 70 ms tactile quantization cap
 
 const SCALES = {
   solstice: {
@@ -66,12 +75,20 @@ export class CelestiaAudio {
     this._flightFilter = null;
     this._flightGain = null;
 
-    // Generative Flow Pulse scheduler
+    // Generative Flow Pulse lookahead scheduler & beat-grid state
     this._pulseTimer = null;
     this._pulseStep = 0;
+    this._nextPulseTime = 0;
+    this._gridEpoch = 0;
+    this._lastQuantizedTarget = 0;
     this._flowEnergy = 0;
     this._activeProbes = 0;
     this.flowPulseEnabled = true;
+
+    // Cancellable scheduled chord sequences (victory / warp / fail)
+    this._scheduledTimers = new Set();
+    this._scheduledVoices = new Set();
+    this._sequenceToken = 0;
 
     this.scaleKey = 'solstice';
     this.muted = false;
@@ -290,51 +307,139 @@ export class CelestiaAudio {
     this._flightGain = gain;
   }
 
-  /** Soft 108 BPM adaptive hypnotic sub-pulse & crystalline arp droplets during high Flow */
+  /**
+   * Drift-free 108 BPM Web Audio lookahead scheduler:
+   * A 25 ms JS timer schedules sub-pulses & stardust arpeggio notes 100 ms ahead on ctx.currentTime.
+   */
   _startFlowPulseClock() {
     if (this._pulseTimer) clearInterval(this._pulseTimer);
-    // 16th/8th groove pulse at 108 BPM (~277.8 ms per 8th note)
-    this._pulseTimer = setInterval(() => {
-      if (!this.initialized || this.muted || !this.ctx || this.ctx.state !== 'running') return;
-      if (!this.flowPulseEnabled) return;
+    this._gridEpoch = this.ctx ? this.ctx.currentTime : 0;
+    this._nextPulseTime = this._gridEpoch + 0.02;
+    this._pulseTimer = setInterval(() => this._tickPulseScheduler(), SCHEDULER_MS);
+  }
 
-      const step = this._pulseStep++;
-      const energy = this._flowEnergy;
-      const flying = this._activeProbes > 0;
-      if (!flying && energy < 0.12) return;
+  _tickPulseScheduler() {
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
 
+    // After tab backgrounding or suspend, re-anchor cleanly without firing a catch-up burst
+    if (this._nextPulseTime < now - 0.05) {
+      const missedSteps = Math.max(0, Math.ceil((now - this._gridEpoch) / EIGHTH_SEC));
+      this._nextPulseTime = this._gridEpoch + missedSteps * EIGHTH_SEC;
+    }
+
+    while (this._nextPulseTime < now + LOOKAHEAD_SEC) {
+      this._schedulePulseStep(this._pulseStep, this._nextPulseTime);
+      this._pulseStep += 1;
+      this._nextPulseTime += EIGHTH_SEC;
+    }
+  }
+
+  _schedulePulseStep(step, when) {
+    if (this.muted || !this.flowPulseEnabled || !this.ctx) return;
+    const energy = this._flowEnergy;
+    const flying = this._activeProbes > 0;
+    if (!flying && energy < 0.12) return;
+
+    // Soft muffled heartbeat sub-pulse on quarter-note beats (0, 2, 4, 6)
+    if (step % 2 === 0 && (energy > 0.15 || flying)) {
+      const subGainAmt = Math.min(0.11, 0.035 + energy * 0.075);
+      const osc = this.ctx.createOscillator();
+      const env = this.ctx.createGain();
+      const root = SCALES[this.scaleKey].drone[0] * 0.5;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(root * 1.65, when);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(42, root), when + 0.085);
+
+      env.gain.setValueAtTime(0.0001, when);
+      env.gain.linearRampToValueAtTime(subGainAmt, when + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.0001, when + 0.28);
+
+      osc.connect(env);
+      env.connect(this.dryGain);
+      osc.start(when);
+      osc.stop(when + 0.30);
+    }
+
+    // Gossamer stereo stardust arpeggio droplet when Flow Resonance is soaring!
+    if (energy > 0.35 && (step % 2 === 1 || energy > 0.7)) {
+      const arpPattern = [0, 2, 4, 7, 6, 4, 9, 7];
+      const noteIdx = arpPattern[step % arpPattern.length];
+      const f = this._noteFreq(noteIdx) * (energy > 0.75 ? 2.0 : 1.0);
+      const pan = Math.sin(step * 0.9) * 0.65;
+      const level = Math.min(0.055, (energy - 0.30) * 0.075);
+      this._playBell(f, 0.75, level, pan, 2.0, 22, true, when, false);
+    }
+  }
+
+  /**
+   * Snap melodic gameplay chimes onto the next 16th-note beat grid slot, clamped to <= 70 ms
+   * so tactile response stays immediate while rapid cascades fall into harmonic rhythm.
+   */
+  _quantizedTime(maxDelaySec = MAX_QUANTIZE_DELAY) {
+    if (!this.ctx) return 0;
+    const now = this.ctx.currentTime;
+    const rel = Math.max(0, now - this._gridEpoch);
+    const rem = rel % SIXTEENTH_SEC;
+    const toNext = rem < 0.002 ? 0 : (SIXTEENTH_SEC - rem);
+    const delay = Math.min(maxDelaySec, toNext);
+    let target = now + delay;
+    if (target <= this._lastQuantizedTarget && (this._lastQuantizedTarget - now) < maxDelaySec - 0.008) {
+      target = Math.min(now + maxDelaySec, this._lastQuantizedTarget + 0.024);
+    }
+    this._lastQuantizedTarget = target;
+    return target;
+  }
+
+  /** Cancel any pending or ringing victory, warp, or fail chord voices cleanly */
+  cancelScheduledEvents() {
+    this._sequenceToken += 1;
+    for (const handle of this._scheduledTimers) {
+      clearTimeout(handle);
+    }
+    this._scheduledTimers.clear();
+
+    if (this.ctx && this._scheduledVoices.size > 0) {
       const now = this.ctx.currentTime;
-
-      // Soft muffled heartbeat sub-pulse on quarter-note beats (0, 2, 4, 6)
-      if (step % 2 === 0 && (energy > 0.15 || flying)) {
-        const subGainAmt = Math.min(0.11, 0.035 + energy * 0.075);
-        const osc = this.ctx.createOscillator();
-        const env = this.ctx.createGain();
-        const root = SCALES[this.scaleKey].drone[0] * 0.5;
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(root * 1.65, now);
-        osc.frequency.exponentialRampToValueAtTime(Math.max(42, root), now + 0.085);
-
-        env.gain.setValueAtTime(0.0001, now);
-        env.gain.linearRampToValueAtTime(subGainAmt, now + 0.008);
-        env.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
-
-        osc.connect(env);
-        env.connect(this.dryGain);
-        osc.start(now);
-        osc.stop(now + 0.30);
+      for (const voice of this._scheduledVoices) {
+        try {
+          if (voice.startTime != null && voice.startTime > now + 0.002) {
+            // Unstarted future voice: pin gain to 0 before stopping so it never pops at default 1.0
+            voice.env.gain.cancelScheduledValues(now);
+            voice.env.gain.setValueAtTime(0, now);
+            for (const osc of voice.oscs) {
+              osc.stop(now);
+            }
+          } else {
+            // Ringing voice: hold current gain cleanly, then fade out to silence
+            if (typeof voice.env.gain.cancelAndHoldAtTime === 'function') {
+              voice.env.gain.cancelAndHoldAtTime(now);
+            } else {
+              voice.env.gain.cancelScheduledValues(now);
+              voice.env.gain.setValueAtTime(Math.max(0.0001, voice.env.gain.value), now);
+            }
+            voice.env.gain.setTargetAtTime(0.0001, now, 0.012);
+            for (const osc of voice.oscs) {
+              osc.stop(now + 0.045);
+            }
+          }
+        } catch {
+          // Node may have already stopped naturally
+        }
       }
+      this._scheduledVoices.clear();
+    }
+  }
 
-      // Gossamer stereo stardust arpeggio droplet when Flow Resonance is soaring!
-      if (energy > 0.35 && (step % 2 === 1 || (energy > 0.7 && step % 1 === 0))) {
-        const arpPattern = [0, 2, 4, 7, 6, 4, 9, 7];
-        const noteIdx = arpPattern[step % arpPattern.length];
-        const f = this._noteFreq(noteIdx) * (energy > 0.75 ? 2.0 : 1.0);
-        const pan = Math.sin(step * 0.9) * 0.65;
-        const level = Math.min(0.055, (energy - 0.30) * 0.075);
-        this._playBell(f, 0.75, level, pan, 2.0, 22, true);
-      }
-    }, 278);
+  _scheduleSequenceStep(fn, delayMs) {
+    const token = this._sequenceToken;
+    const handle = setTimeout(() => {
+      this._scheduledTimers.delete(handle);
+      if (this._sequenceToken !== token || this.muted || !this.initialized) return;
+      fn();
+    }, delayMs);
+    this._scheduledTimers.add(handle);
+    return handle;
   }
 
   /** Called every frame by SolsticeApp to smoothly sculpt the flight choir & pad */
@@ -412,6 +517,9 @@ export class CelestiaAudio {
 
   setMuted(muted) {
     this.muted = muted;
+    if (muted) {
+      this.cancelScheduledEvents();
+    }
     if (this.master && this.ctx) {
       this.master.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.05);
     }
@@ -453,11 +561,21 @@ export class CelestiaAudio {
     }
   }
 
-  /** Crystalline FM glass-harp / celesta voice */
-  _playBell(freq, duration = 1.65, gainLevel = 0.16, pan = 0, harmonicRatio = 2.0, modIndex = 45, sendDelay = true) {
+  /** Crystalline FM glass-harp / celesta voice (supports exact Web Audio lookahead & cancellation) */
+  _playBell(
+    freq,
+    duration = 1.65,
+    gainLevel = 0.16,
+    pan = 0,
+    harmonicRatio = 2.0,
+    modIndex = 45,
+    sendDelay = true,
+    startTime = null,
+    cancellable = false
+  ) {
     if (!this.initialized || this.muted || !this.ctx) return;
     const ctx = this.ctx;
-    const now = ctx.currentTime;
+    const t0 = Math.max(ctx.currentTime, startTime ?? ctx.currentTime);
 
     const carrier = ctx.createOscillator();
     const mod = ctx.createOscillator();
@@ -465,26 +583,32 @@ export class CelestiaAudio {
     const env = ctx.createGain();
 
     carrier.type = 'sine';
-    carrier.frequency.setValueAtTime(freq, now);
+    carrier.frequency.setValueAtTime(freq, t0);
 
     mod.type = 'sine';
-    mod.frequency.setValueAtTime(freq * harmonicRatio, now);
-    modGain.gain.setValueAtTime(modIndex, now);
-    modGain.gain.exponentialRampToValueAtTime(0.5, now + duration * 0.45);
+    mod.frequency.setValueAtTime(freq * harmonicRatio, t0);
+    modGain.gain.setValueAtTime(modIndex, t0);
+    modGain.gain.exponentialRampToValueAtTime(0.5, t0 + duration * 0.45);
 
-    env.gain.setValueAtTime(0.0001, now);
-    env.gain.linearRampToValueAtTime(gainLevel, now + 0.011);
-    env.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.linearRampToValueAtTime(gainLevel, t0 + 0.011);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
 
     mod.connect(modGain);
     modGain.connect(carrier.frequency);
     carrier.connect(env);
     this._connectPanned(env, pan, 0.85, sendDelay);
 
-    carrier.start(now);
-    mod.start(now);
-    carrier.stop(now + duration + 0.05);
-    mod.stop(now + duration + 0.05);
+    if (cancellable) {
+      const voice = { env, oscs: [carrier, mod], startTime: t0 };
+      this._scheduledVoices.add(voice);
+      carrier.onended = () => this._scheduledVoices.delete(voice);
+    }
+
+    carrier.start(t0);
+    mod.start(t0);
+    carrier.stop(t0 + duration + 0.05);
+    mod.stop(t0 + duration + 0.05);
   }
 
   playLaunch(speedNorm = 0.5, pan = 0) {
@@ -515,76 +639,85 @@ export class CelestiaAudio {
     const now = this.ctx.currentTime;
     if (now - this._lastChimeTime < 0.07) return;
     this._lastChimeTime = now;
+    const t0 = this._quantizedTime();
 
     const idx = noteIdx + Math.round(speedNorm * 4) + Math.min(3, Math.floor(combo / 3));
     const freq = this._noteFreq(idx);
     if (isAntigrav) {
-      this._playBell(freq * 1.5, 1.55, 0.115, pan, 3.01, 72, true);
+      this._playBell(freq * 1.5, 1.55, 0.115, pan, 3.01, 72, true, t0);
     } else {
-      this._playBell(freq, 1.65, 0.125, pan, 2.0, 38, true);
+      this._playBell(freq, 1.65, 0.125, pan, 2.0, 38, true, t0);
     }
     if (combo >= 4) {
-      this._playBell(freq * 2.0, 1.1, 0.045, -pan * 0.6, 2.5, 25, false);
+      this._playBell(freq * 2.0, 1.1, 0.045, -pan * 0.6, 2.5, 25, false, t0);
     }
   }
 
   playGate(noteIndex, pan = 0, combo = 1) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const t0 = this._quantizedTime();
     const f = this._noteFreq(noteIndex);
-    this._playBell(f, 2.25, 0.19, pan, 2.0, 55, true);
-    this._playBell(f * 1.5, 1.85, 0.085, pan * 0.7, 2.0, 30, true);
+    this._playBell(f, 2.25, 0.19, pan, 2.0, 55, true, t0);
+    this._playBell(f * 1.5, 1.85, 0.085, pan * 0.7, 2.0, 30, true, t0);
     if (combo >= 3) {
-      this._playBell(f * 2.0, 1.45, 0.065, -pan * 0.5, 1.5, 22, false);
+      this._playBell(f * 2.0, 1.45, 0.065, -pan * 0.5, 1.5, 22, false, t0);
     }
   }
 
   playMirrorBounce(noteIndex = 3, pan = 0, combo = 1) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const t0 = this._quantizedTime();
     const f = this._noteFreq(noteIndex + (combo % 4));
     // Diamond-crystal mirror ping + sparkling harmonic reflection
-    this._playBell(f * 1.5, 1.35, 0.145, pan, 3.5, 88, true);
-    this._playBell(f * 2.0, 0.95, 0.08, -pan * 0.4, 2.0, 42, true);
+    this._playBell(f * 1.5, 1.35, 0.145, pan, 3.5, 88, true, t0);
+    this._playBell(f * 2.0, 0.95, 0.08, -pan * 0.4, 2.0, 42, true, t0);
   }
 
   playMote(count, pan = 0, combo = 1) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const t0 = this._quantizedTime();
     const f = this._noteFreq(4 + count * 2 + Math.min(2, Math.floor(combo / 4)));
-    this._playBell(f, 1.45, 0.145, pan, 3.0, 44, true);
+    this._playBell(f, 1.45, 0.145, pan, 3.0, 44, true, t0);
   }
 
   playSplit(pan = 0) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const t0 = this._quantizedTime();
     const f = this._noteFreq(4);
-    this._playBell(f, 1.65, 0.15, pan - 0.30, 2.5, 65, true);
-    this._playBell(f * 1.5, 1.65, 0.14, pan + 0.30, 2.5, 65, true);
-    this._playBell(f * 2.0, 1.25, 0.07, 0, 3.0, 40, false);
+    this._playBell(f, 1.65, 0.15, pan - 0.30, 2.5, 65, true, t0);
+    this._playBell(f * 1.5, 1.65, 0.14, pan + 0.30, 2.5, 65, true, t0);
+    this._playBell(f * 2.0, 1.25, 0.07, 0, 3.0, 40, false, t0);
   }
 
   playWormhole(pan = 0) {
     if (!this.initialized || this.muted || !this.ctx) return;
     const ctx = this.ctx;
-    const now = ctx.currentTime;
+    const t0 = this._quantizedTime();
 
     const osc = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
     const env = ctx.createGain();
 
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(150, now);
-    osc.frequency.exponentialRampToValueAtTime(680, now + 0.24);
-    osc.frequency.exponentialRampToValueAtTime(210, now + 0.56);
+    osc.frequency.setValueAtTime(150, t0);
+    osc.frequency.exponentialRampToValueAtTime(680, t0 + 0.24);
+    osc.frequency.exponentialRampToValueAtTime(210, t0 + 0.56);
 
     filter.type = 'bandpass';
     filter.Q.value = 4.5;
-    filter.frequency.setValueAtTime(280, now);
-    filter.frequency.exponentialRampToValueAtTime(2400, now + 0.22);
-    filter.frequency.exponentialRampToValueAtTime(420, now + 0.56);
+    filter.frequency.setValueAtTime(280, t0);
+    filter.frequency.exponentialRampToValueAtTime(2400, t0 + 0.22);
+    filter.frequency.exponentialRampToValueAtTime(420, t0 + 0.56);
 
-    env.gain.setValueAtTime(0.0001, now);
-    env.gain.linearRampToValueAtTime(0.18, now + 0.05);
-    env.gain.exponentialRampToValueAtTime(0.0001, now + 0.64);
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.linearRampToValueAtTime(0.18, t0 + 0.05);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.64);
 
     osc.connect(filter);
     filter.connect(env);
     this._connectPanned(env, pan, 0.92, true);
-    osc.start(now);
-    osc.stop(now + 0.66);
+    osc.start(t0);
+    osc.stop(t0 + 0.66);
   }
 
   playPhotonSkim(pan = 0) {
@@ -624,26 +757,46 @@ export class CelestiaAudio {
     osc.connect(filter);
     filter.connect(env);
     this._connectPanned(env, 0, 0.95, true);
+
+    const voice = { env, oscs: [osc], startTime: now };
+    this._scheduledVoices.add(voice);
+    osc.onended = () => this._scheduledVoices.delete(voice);
+
     osc.start(now);
     osc.stop(now + 1.05);
 
     [0, 4, 7].forEach((n, i) => {
-      setTimeout(() => this._playBell(this._noteFreq(n) * 1.5, 1.8, 0.085, (i - 1) * 0.5, 2.0, 30, true), i * 85);
+      const when = now + i * 0.085;
+      this._playBell(this._noteFreq(n) * 1.5, 1.8, 0.085, (i - 1) * 0.5, 2.0, 30, true, when, true);
     });
   }
 
   playSectorComplete() {
     if (!this.initialized || this.muted || !this.ctx) return;
+    const baseTime = this._quantizedTime();
     const chordIdx = [0, 2, 4, 6, 7, 9, 11];
     chordIdx.forEach((nIdx, step) => {
-      setTimeout(() => {
-        const f = this._noteFreq(nIdx);
-        const pan = (step / (chordIdx.length - 1)) * 1.2 - 0.6;
-        this._playBell(f, 3.4, 0.145, pan, 2.0, 36, true);
-        if (step === chordIdx.length - 1) {
-          this._playBell(f * 2.0, 3.6, 0.085, 0, 2.0, 24, true);
-        }
-      }, step * 105);
+      const when = baseTime + step * 0.105;
+      const f = this._noteFreq(nIdx);
+      const pan = (step / (chordIdx.length - 1)) * 1.2 - 0.6;
+      this._playBell(f, 3.4, 0.145, pan, 2.0, 36, true, when, true);
+      if (step === chordIdx.length - 1) {
+        this._playBell(f * 2.0, 3.6, 0.085, 0, 2.0, 24, true, when, true);
+      }
+    });
+  }
+
+  /** Soft, musical descending crystalline fade when a probe flight fails or escapes */
+  playFlightFailed(pan = 0) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const baseTime = this._quantizedTime();
+    const degrees = [4, 2, 0];
+    const gains = [0.072, 0.056, 0.044];
+    degrees.forEach((deg, step) => {
+      const when = baseTime + step * 0.115;
+      const f = this._noteFreq(deg);
+      const notePan = Math.max(-0.75, Math.min(0.75, pan + (1 - step) * 0.18));
+      this._playBell(f, 1.45, gains[step], notePan, 2.0, 14, true, when, true);
     });
   }
 

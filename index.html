@@ -24,7 +24,7 @@
           <path d="M32 4 L35.5 28.5 L60 32 L35.5 35.5 L32 60 L28.5 35.5 L4 32 L28.5 28.5 Z" fill="#ffe394"/>
         </svg>
       </div>
-      <div class="title-eyebrow">ANTIGRAVITY ORIGINAL · v2.3 HYPERNOVA EDITION</div>
+      <div class="title-eyebrow">ANTIGRAVITY ORIGINAL · v2.4 SCULPTURAL FLOW EDITION</div>
       <h1 class="title-heading">ANTIGRAVITY <span class="title-slash">//</span> SOLSTICE</h1>
       <p class="title-subtitle">
         Sculpt gravity, negative-mass antigravity, phase mirrors, and breathing pulsars to weave
@@ -34,6 +34,13 @@
         <button id="btn-start-campaign" class="btn-primary">Solstice Campaign · 18 Sectors</button>
         <button id="btn-start-drift" class="btn-drift">Cosmic Drift · Endless Zen</button>
         <button id="btn-start-sandbox" class="btn-secondary">Architect Sandbox</button>
+      </div>
+      <div class="title-daily-row">
+        <button id="btn-start-daily" class="btn-daily" title="Deterministic 3-Constellation UTC Daily Journey">
+          <span class="daily-star" aria-hidden="true">✦</span>
+          <span id="title-daily-label">Daily Constellation</span>
+          <span id="title-daily-badge" class="daily-badge">UTC</span>
+        </button>
       </div>
       <div class="title-meta">
         <span>Audio-Reactive WebGL2 HDR &amp; Gravity Ripples</span>
@@ -129,7 +136,7 @@
     <section class="drawer-section">
       <h3>Challenge</h3>
       <label class="drawer-row"><span>Stargazer Preview<small>Short trajectory; ends at the first prism, portal or mirror</small></span><input id="fx-stargazer" class="switch" type="checkbox" /></label>
-      <label class="drawer-row"><span>Unlock All Sectors<small>Every sector is open today; saved for progression</small></span><input id="fx-unlock" class="switch" type="checkbox" /></label>
+      <label class="drawer-row"><span>Unlock All Sectors<small>Open Acts II &amp; III immediately without 4/6 clears</small></span><input id="fx-unlock" class="switch" type="checkbox" /></label>
     </section>
 
     <section class="drawer-section">
@@ -189,33 +196,26 @@
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden"></div>
 
-  <!-- Sector Complete Overlay -->
-  <div id="victory-modal" class="modal-backdrop hidden">
-    <div class="modal-card victory-card">
-      <div class="victory-eyebrow">SOLSTICE RELAY IGNITED</div>
-      <h2 id="vic-title" class="victory-title">First Light</h2>
-      <div id="vic-stars" class="victory-stars">★★★</div>
-      <div id="vic-rank" class="victory-rank">FLOW RANK S+ · PEAK CHAIN 6×</div>
-      <div class="victory-metrics">
-        <div class="metric">
-          <span class="metric-label">STARDUST MOTES</span>
-          <span id="vic-motes" class="metric-value">3 / 3</span>
-        </div>
-        <div class="metric">
-          <span class="metric-label">PEAK VELOCITY</span>
-          <span id="vic-speed" class="metric-value">342 u/s</span>
-        </div>
-        <div class="metric">
-          <span class="metric-label">FLIGHT TIME</span>
-          <span id="vic-time" class="metric-value">3.42 s</span>
-        </div>
+  <!-- Non-Blocking Bottom Victory Strip (center constellation shines unobstructed!) -->
+  <aside id="victory-strip" class="victory-strip hidden" role="region" aria-label="Sector complete">
+    <div class="vs-main">
+      <div class="vs-header">
+        <span id="vic-eyebrow" class="vs-eyebrow">SOLSTICE RELAY IGNITED</span>
+        <h2 id="vic-title" class="vs-title">SOL-01 · First Light</h2>
       </div>
-      <div class="modal-actions">
-        <button id="btn-vic-replay" class="btn-secondary">Replay Sector</button>
-        <button id="btn-vic-next" class="btn-primary">Next Sector →</button>
+      <div id="vic-medals" class="vs-medals" aria-label="Earned medals and badges"></div>
+      <div class="vs-telemetry">
+        <span id="vic-shots" class="vs-stat">1 / 2 SHOTS</span>
+        <span class="vs-sep">·</span>
+        <span id="vic-time" class="vs-stat">2.84 s</span>
+        <span id="vic-best" class="vs-best hidden">NEW BEST</span>
       </div>
     </div>
-  </div>
+    <div class="vs-actions">
+      <button id="btn-vic-replay" class="vs-btn vs-btn-replay"><span id="vic-replay-label">Replay</span> <kbd>R</kbd></button>
+      <button id="btn-vic-next" class="vs-btn vs-btn-next"><span id="vic-next-label">Next Sector</span> <kbd>Space</kbd></button>
+    </div>
+  </aside>
 
   <!-- Constellation Map & Mode Sheet (simulation holds while open) -->
   <div id="map-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Constellation Map and Modes">
@@ -224,7 +224,7 @@
         <div>
           <div class="modal-eyebrow">OBSERVATORY CONSTELLATION CHART</div>
           <h2 class="modal-title">The Solstice Relay · 3 Acts</h2>
-          <div id="map-summary" class="map-summary">0 / 54 ★</div>
+          <div id="map-summary" class="map-summary">0 / 54 MEDALS</div>
         </div>
         <div class="sheet-actions">
           <button id="btn-sheet-help" class="icon-btn" title="Controls &amp; Physics Guide">? Help</button>
@@ -237,12 +237,64 @@
         <button class="mode-tab" data-mode="drift">Cosmic Drift</button>
         <button class="mode-tab" data-mode="sandbox">Architect</button>
       </div>
-      <div class="constellation-stage">
-        <svg id="map-constellation-svg" viewBox="0 0 900 124" width="100%" height="124"></svg>
+
+      <!-- Campaign Tab Panel -->
+      <div id="map-panel-campaign" class="map-panel">
+        <div class="medal-legend" aria-label="Medal requirements">
+          <span><strong class="ml-ignite">✦ Ignite</strong> Clear sector</span>
+          <span><strong class="ml-stardust">❖ Stardust</strong> All 3 motes</span>
+          <span><strong class="ml-precision">◎ Precision</strong> Within node &amp; shot par</span>
+          <span><strong class="ml-resonance">✧ Resonance</strong> All 3 in 1 flight</span>
+          <span><strong class="ml-stargazer">☾ Stargazer</strong> Short-preview clear</span>
+        </div>
+        <div class="constellation-stage">
+          <svg id="map-constellation-svg" viewBox="0 0 900 128" width="100%" height="128"></svg>
+        </div>
+        <div id="map-act-gates" class="act-gates"></div>
+        <div id="map-sectors-grid" class="sectors-grid"></div>
       </div>
-      <div id="map-sectors-grid" class="sectors-grid"></div>
-      <div class="map-divider">ARCHITECT COSMIC ORRERIES</div>
-      <div id="map-presets-grid" class="presets-grid"></div>
+
+      <!-- Cosmic Drift & Daily Constellation Tab Panel -->
+      <div id="map-panel-drift" class="map-panel hidden">
+        <div class="drift-sheet-grid">
+          <div class="drift-feature-card daily-card">
+            <div class="dfc-top">
+              <span class="dfc-eyebrow">DAILY CONSTELLATION · 3-STAGE JOURNEY</span>
+              <span id="daily-sheet-date" class="daily-badge">UTC</span>
+            </div>
+            <h3 class="dfc-title">Today’s Astral Alignment</h3>
+            <p class="dfc-desc">
+              Everyone on Earth receives the same three deterministic, solver-verified constellations each UTC day.
+              Unlimited Zen shots — aim for crisp 1-shot solves!
+            </p>
+            <div id="daily-sheet-stats" class="dfc-stats"></div>
+            <div class="dfc-actions">
+              <button id="btn-sheet-daily" class="btn-primary">Play Daily Constellation</button>
+            </div>
+          </div>
+
+          <div class="drift-feature-card endless-card">
+            <div class="dfc-top">
+              <span class="dfc-eyebrow">ZEN ENDLESS FLOW</span>
+              <span class="daily-badge badge-mint">∞ PROCEDURAL</span>
+            </div>
+            <h3 class="dfc-title">Cosmic Drift · Endless</h3>
+            <p class="dfc-desc">
+              Glide seamlessly across infinite solver-verified gravity, black hole, pulsar, and phase-mirror constellations with zero game-over pressure.
+            </p>
+            <div id="endless-sheet-stats" class="dfc-stats"></div>
+            <div class="dfc-actions">
+              <button id="btn-sheet-endless" class="btn-drift">Enter Endless Cosmic Drift →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Architect Sandbox Tab Panel -->
+      <div id="map-panel-sandbox" class="map-panel hidden">
+        <div class="map-divider" style="margin-top:4px">ARCHITECT COSMIC ORRERIES</div>
+        <div id="map-presets-grid" class="presets-grid"></div>
+      </div>
     </div>
   </div>
 
@@ -273,7 +325,7 @@
             <li><kbd>Space</kbd> — Launch light-probe / Next sector</li>
             <li><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> — Surgical aim (+ <kbd>Shift</kbd> ultra-fine)</li>
             <li><kbd>⌘Z</kbd> / <kbd>⌘⇧Z</kbd> — Undo / Redo spacetime edits</li>
-            <li><kbd>R</kbd> Reset · <kbd>P</kbd> Pause · <kbd>[</kbd> <kbd>]</kbd> Time dilation</li>
+            <li><kbd>R</kbd> Reset · <kbd>⇧R</kbd> Replay · <kbd>P</kbd> Pause · <kbd>[</kbd> <kbd>]</kbd> Time dilation</li>
             <li><kbd>L</kbd> Live Flow Stream · <kbd>H</kbd> Cinema Mode · <kbd>G</kbd> Grid · <kbd>M</kbd> Mute</li>
           </ul>
         </div>
