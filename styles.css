@@ -344,8 +344,38 @@ body.in-flight .hud-layer:is(:hover, :has(:focus-visible)) {
 }
 
 /* Frameless objective pips */
-.hud-pips {
+.hud-center {
   grid-column: 2;
+  position: relative;
+}
+
+/* Hangs off the pips without taking layout space; hud.js drives its opacity and bars */
+.chord-meter {
+  position: absolute;
+  left: calc(100% + 14px);
+  top: 50%;
+  width: 26px;
+  height: 16px;
+  margin-top: -8px;
+  display: flex;
+  justify-content: space-between;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chord-meter i {
+  width: 2px;
+  border-radius: 1px;
+  background: #8fecff;
+  box-shadow: 0 0 5px rgba(143, 236, 255, 0.55);
+  transform: scaleY(0.12);
+  transform-origin: bottom;
+}
+
+.chord-meter i:nth-child(4) { background: #e6b8ff; box-shadow: 0 0 5px rgba(230, 184, 255, 0.55); }
+.chord-meter i:nth-child(5) { background: var(--gold); box-shadow: 0 0 5px rgba(255, 227, 148, 0.55); }
+
+.hud-pips {
   display: flex;
   align-items: center;
   gap: 16px;
@@ -1541,7 +1571,7 @@ kbd {
 @media (max-width: 760px) {
   /* Pips drop to their own centred row so the pill and corner buttons keep their size */
   .hud-top { grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; left: 10px; right: 10px; top: 10px; }
-  .hud-pips { grid-row: 2; grid-column: 1 / -1; justify-self: center; }
+  .hud-center { grid-row: 2; grid-column: 1 / -1; justify-self: center; }
   .hud-corner { grid-column: 2; grid-row: 1; }
   .hint-banner { top: 92px; }
   .chip-name, .btn-launch kbd { display: none; }
@@ -1573,9 +1603,14 @@ kbd {
 /* Phones: full-height targets, tighter widths so a full dock (2 chips + Undo) still fits */
 @media (max-width: 440px) {
   .hud-bottom { left: 4px; right: 4px; }
-  .dock-capsule { gap: 2px; padding-left: 5px; padding-right: 5px; }
+  .dock-capsule { gap: 0; min-width: 0; padding-left: 5px; padding-right: 5px; }
+  /* Leave room for the chord meter at the end of the pips row */
+  .hud-center { margin-right: 24px; }
+  .hud-pips { gap: 7px; }
+  .chord-meter { left: calc(100% + 8px); }
   .dock-icon { width: 36px; min-width: 32px; }
-  .dock-capsule .tool-chip { min-width: 44px; padding: 0 8px; gap: 5px; }
+  .dock-capsule .tool-chip { min-width: 44px; padding: 0 6px; gap: 4px; }
+  .chip-dot { flex: none; }
   .btn-launch { min-width: 92px; padding: 0 12px; }
 }
 
