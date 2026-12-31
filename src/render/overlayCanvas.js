@@ -13,24 +13,20 @@
 import {
   BODY_TYPES,
   PHYSICS,
+  PREVIEW,
   WORMHOLE_COLORS,
   getAimHandleScreenPos,
   getMassKnob,
   getMassRingRadiusPx,
   hasMassRing,
 } from '../sim/constants.js';
-import { stepDynamicBodies } from '../sim/physics.js';
+import {
+  stepDynamicBodies,
+  resolvePreviewSamples,
+  computeStargazerCut,
+} from '../sim/physics.js';
 
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
-
-/** Trajectory preview: full brightness for the first half of the 8 s arc, then a taper to a whisper */
-const PREVIEW = {
-  FULL_UNTIL: 0.5,
-  TAIL_ALPHA: 0.22,
-  CHUNK: 12, // samples per constant-alpha stroke
-  STARGAZER_LEN: 600,
-  STARGAZER_FADE: 150,
-};
 /** Matches the photon-skim band in physics.js */
 const PHOTON_SPHERE_RATIO = 2.55;
 
@@ -108,8 +104,9 @@ export class OverlayRenderer {
     };
   }
 
-  render(world, camera, prediction, uiState, time) {
+  render(world, camera, prediction, uiState, time, harmonicFocus = null) {
     const ctx = this.ctx;
+    const hf = Math.max(0, Math.min(1, harmonicFocus ?? uiState?.harmonicFocus ?? 0));
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.cssWidth, this.cssHeight);
@@ -162,7 +159,7 @@ export class OverlayRenderer {
 
     // 6. Real-time Predictive Trajectory
     if (this.showPrediction && prediction && prediction.paths.length > 0 && !uiState.hidePrediction && !uiState.cinemaMode) {
-      this._drawPrediction(ctx, world, prediction, w2s, uiState.stargazer);
+      this._drawPrediction(ctx, world, prediction, w2s, uiState.stargazer, hf, time);
     }
 
     // 7. Interactive Movable Body Rings, Mass Handles & Labels
@@ -172,7 +169,7 @@ export class OverlayRenderer {
 
     // 8. Emitter Aim Vector & Tactile Slingshot Handle
     if (!uiState.hideAim && !uiState.cinemaMode) {
-      this._drawEmitterControls(ctx, world, camera, w2s, uiState, time);
+      this._drawEmitterControls(ctx, world, camera, w2s, uiState, time, hf);
     }
 
     // 9. Sandbox / Inventory Placement Preview & Forbidden Drag Zone Feedback
@@ -743,57 +740,23 @@ export class OverlayRenderer {
 
   /**
    * Resolve one predicted path into drawable samples { x, y, age, dist } (or { break: true }).
-   * The lead probe uses the untrimmed physics `track`; other paths use their recorded trail.
+   * Delegates to shared physics helper so Stargazer visual & Harmonic Focus horizons match 1:1.
    */
   _previewSamples(prediction, idx) {
-    const out = [];
-    let dist = 0;
-    let prev = null;
-    const push = (x, y, age, jump = false) => {
-      if (jump) out.push({ break: true });
-      else if (prev) dist += Math.hypot(x - prev.x, y - prev.y);
-      prev = { x, y, age, dist };
-      out.push(prev);
-    };
-    const track = prediction.track;
-    if (idx === 0 && track && track.length > 1) {
-      for (let i = 0; i < track.length; i++) {
-        const { x, y } = track[i];
-        // Only a portal can move the probe further than this in 1/120 s
-        const jump = prev !== null && Math.hypot(x - prev.x, y - prev.y) > 34;
-        push(x, y, (i + 1) * PHYSICS.DT, jump);
-      }
-      return out;
-    }
-    let jump = false;
-    for (const pt of prediction.paths[idx].points) {
-      if (pt.break) jump = true;
-      else {
-        push(pt.x, pt.y, pt.age ?? 0, jump);
-        jump = false;
-      }
-    }
-    return out;
+    return resolvePreviewSamples(prediction, idx);
   }
 
   /** Stargazer: the preview ends at 600 u or at the first prism, portal or mirror */
   _stargazerCut(samples, events) {
-    let lastBeforeBreak = null;
-    const stops = events.filter(ev => ev.type === 'split' || ev.type === 'mirror' || ev.type === 'wormhole');
-    for (const pt of samples) {
-      if (pt.break) return lastBeforeBreak || { dist: PREVIEW.STARGAZER_LEN, age: Infinity };
-      const hit = stops.some(ev => Math.abs((ev.step + 1) * PHYSICS.DT - pt.age) < PHYSICS.DT * 1.6 &&
-        Math.hypot(ev.x - pt.x, ev.y - pt.y) < 34);
-      if (hit || pt.dist >= PREVIEW.STARGAZER_LEN) return { dist: Math.min(pt.dist, PREVIEW.STARGAZER_LEN), age: pt.age };
-      lastBeforeBreak = { dist: pt.dist, age: pt.age };
-    }
-    return { dist: PREVIEW.STARGAZER_LEN, age: Infinity };
+    return computeStargazerCut(samples, events);
   }
 
-  _drawPrediction(ctx, world, prediction, w2s, stargazer) {
+  _drawPrediction(ctx, world, prediction, w2s, stargazer, harmonicFocus = 0, time = 0) {
     const leads = world.emitters.length; // later paths are prism children
     const count = stargazer ? Math.min(leads, prediction.paths.length) : prediction.paths.length;
     let markerLimit = stargazer ? 0 : Infinity;
+    const hf = harmonicFocus > 0.02 ? Math.min(1, harmonicFocus) : 0;
+    const breath = hf > 0 ? (0.5 + 0.5 * Math.sin(time * 3.1)) : 0;
 
     ctx.save();
     ctx.lineJoin = 'round';
@@ -804,7 +767,17 @@ export class OverlayRenderer {
       const fadeLen = cut ? Math.min(PREVIEW.STARGAZER_FADE, cut.dist * 0.6) : 0;
       if (cut) markerLimit = Math.max(markerLimit, cut.age - PHYSICS.DT * 2);
 
-      const [rgb, halo] = idx < leads ? ['226, 250, 255', '120, 220, 255'] : ['244, 222, 255', '214, 140, 255'];
+      // Subtle lavender-cyan breath enrichment as Harmonic Focus swells (never binary gold!)
+      const isLead = idx < leads;
+      const rgb = isLead ? '226, 250, 255' : '244, 222, 255';
+      const halo = hf > 0
+        ? (isLead
+          ? `${Math.round(120 + hf * 46)}, ${Math.round(220 - hf * 18)}, 255`
+          : `${Math.round(214 + hf * 8)}, ${Math.round(140 + hf * 38)}, 255`)
+        : (isLead ? '120, 220, 255' : '214, 140, 255');
+      const haloBaseAlpha = 0.20 + hf * (0.12 + 0.03 * breath);
+      const haloWidth = 7 + hf * (3.6 + 0.9 * breath);
+
       let i = 0;
       while (i < pts.length - 1) {
         if (pts[i].break) { i++; continue; }
@@ -822,8 +795,13 @@ export class OverlayRenderer {
         }
         let alpha = previewAlpha(start.age);
         if (cut) alpha *= smooth01((cut.dist - start.dist) / Math.max(1, fadeLen));
-        ctx.strokeStyle = `rgba(${halo}, ${(0.20 * alpha).toFixed(3)})`;
-        ctx.lineWidth = 7;
+        if (hf > 0.06) {
+          ctx.strokeStyle = `rgba(184, 174, 255, ${(0.075 * hf * alpha * (0.85 + 0.15 * breath)).toFixed(3)})`;
+          ctx.lineWidth = 11.5 + hf * 5.5;
+          ctx.stroke();
+        }
+        ctx.strokeStyle = `rgba(${halo}, ${(haloBaseAlpha * alpha).toFixed(3)})`;
+        ctx.lineWidth = haloWidth;
         ctx.stroke();
         ctx.strokeStyle = `rgba(${rgb}, ${(0.98 * alpha).toFixed(3)})`;
         ctx.lineWidth = 2.2;
@@ -978,7 +956,9 @@ export class OverlayRenderer {
     ctx.restore();
   }
 
-  _drawEmitterControls(ctx, world, camera, w2s, uiState, time) {
+  _drawEmitterControls(ctx, world, camera, w2s, uiState, time, harmonicFocus = 0) {
+    const hf = harmonicFocus > 0.02 ? Math.min(1, harmonicFocus) : 0;
+    const breath = hf > 0 ? (0.5 + 0.5 * Math.sin(time * 3.2)) : 0;
     for (const em of world.emitters) {
       const s = w2s(em.x, em.y);
       const handle = getAimHandleScreenPos(em, s, camera.zoom);
@@ -987,6 +967,26 @@ export class OverlayRenderer {
       const isAiming = uiState.aimingEmitterId === em.id;
 
       ctx.save();
+      if (hf > 0) {
+        const resR = 33 + hf * 7.5 + breath * (2.2 * hf);
+        const resGrad = ctx.createLinearGradient(s.x - resR, s.y - resR, s.x + resR, s.y + resR);
+        resGrad.addColorStop(0, `rgba(126, 226, 255, ${(hf * (0.36 + 0.14 * breath)).toFixed(3)})`);
+        resGrad.addColorStop(1, `rgba(202, 166, 255, ${(hf * (0.34 + 0.14 * breath)).toFixed(3)})`);
+        ctx.strokeStyle = resGrad;
+        ctx.lineWidth = 1.1 + hf * 0.85;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, resR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        if (hf > 0.24) {
+          ctx.strokeStyle = `rgba(176, 198, 255, ${((hf - 0.20) * (0.20 + 0.08 * breath)).toFixed(3)})`;
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, resR + 5.5 + breath * 1.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
       ctx.strokeStyle = isAiming ? 'rgba(255, 227, 148, 0.62)' : 'rgba(180, 212, 255, 0.25)';
       ctx.lineWidth = 1;
       ctx.beginPath();

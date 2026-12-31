@@ -263,6 +263,7 @@ export class InputController {
         }
       }
       this.app.pushUndoSnapshot();
+      this.app._noteSculptActivity();
       this._placeWithTool(tool, w.x, w.y);
       return;
     }
@@ -288,6 +289,7 @@ export class InputController {
       this.aimGrabOffsetY = handleWy - w.y;
       this._undoPushedForDrag = false;
       this.app.uiState.aimingEmitterId = em.id;
+      this.app._noteSculptActivity();
       this.app.selectEntity(em, 'emitter');
       return;
     }
@@ -304,6 +306,7 @@ export class InputController {
       this._massBounds = getMassBounds(hit.target, this.app.world.mode === 'sandbox');
       this._massPolar = this._polarFrom(hit.target, e);
       this.app.uiState.massDragId = hit.target.id;
+      this.app._noteSculptActivity();
       this.app.selectEntity(hit.target, 'body');
       return;
     }
@@ -317,6 +320,7 @@ export class InputController {
     this._lastValidDragPos = { x: hit.target.x, y: hit.target.y };
     this._dragWasInvalid = false;
     this.app.uiState.dragInvalidPreview = null;
+    this.app._noteSculptActivity();
     this.app.selectEntity(hit.target, hit.kind);
     this.app.audio.playUiTick(540);
   }
@@ -353,6 +357,7 @@ export class InputController {
     }
     b.mass = Math.sign(b.mass) * next;
     b.currentMass = b.mass;
+    this.app._noteSculptActivity();
     this.app.onWorldEdited();
   }
 
@@ -378,6 +383,7 @@ export class InputController {
         this.app.pushUndoSnapshot();
         this._undoPushedForDrag = true;
       }
+      this.app._noteSculptActivity();
       this._updateAim(w.x + (this.aimGrabOffsetX || 0), w.y + (this.aimGrabOffsetY || 0));
       return;
     }
@@ -433,6 +439,7 @@ export class InputController {
         this.dragTarget.initY = this.dragTarget.y;
       }
       this._didMutateDuringDrag = true;
+      this.app._noteSculptActivity();
       this.app.onWorldEdited();
       return;
     }
@@ -509,6 +516,7 @@ export class InputController {
     if (hit && hit.kind === 'mirror' && (hit.target.movable || this.app.world.mode === 'sandbox')) {
       this.app.pushCoalescedUndo(`wheel:${hit.target.id}`);
       hit.target.angle += (e.deltaY > 0 ? 0.08 : -0.08);
+      this.app._noteSculptActivity();
       this.app.audio.playUiTick(720);
       this.app.onWorldEdited();
       this.app.hud.syncInspector();
@@ -527,6 +535,7 @@ export class InputController {
         b.mass = Math.max(b.minMass ?? 0.4, Math.min(b.maxMass ?? 6.5, b.mass + delta));
       }
       b.currentMass = b.mass;
+      this.app._noteSculptActivity();
       this.app.audio.playUiTick(b.mass < 0 ? 780 : 520);
       this.app.onWorldEdited();
       this.app.hud.syncInspector();
@@ -765,6 +774,7 @@ export class InputController {
   _noteKeyboardAim() {
     this.app.pushCoalescedUndo('keyboard-aim');
     this.app.uiState.aimReadoutUntil = performance.now() + 1200;
+    this.app._noteSculptActivity();
   }
 
   _onKeyDown(e) {

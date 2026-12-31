@@ -104,6 +104,7 @@ export class HudController {
       fxPsychVal: $('fx-psych-val'),
       fxQuality: $('fx-quality'),
       fxFlowPulse: $('fx-flow-pulse'),
+      chkHarmonicFocus: $('chk-harmonic-focus'),
       fxReduced: $('fx-reduced'),
       fxStargazer: $('fx-stargazer'),
       fxUnlock: $('fx-unlock'),
@@ -239,11 +240,12 @@ export class HudController {
     this.el.fxGrid.addEventListener('change', () => this.app.toggleGrid());
     for (const [el, key] of [
       [this.el.fxFlowPulse, 'flowPulse'],
+      [this.el.chkHarmonicFocus, 'harmonicFocus'],
       [this.el.fxReduced, 'reducedMotion'],
       [this.el.fxStargazer, 'stargazer'],
       [this.el.fxUnlock, 'unlockAll'],
     ]) {
-      el.addEventListener('change', () => this.app.updateSettings({ [key]: el.checked }));
+      if (el) el.addEventListener('change', () => this.app.updateSettings({ [key]: el.checked }));
     }
     this.el.selectScale.addEventListener('change', (e) => {
       this.app.audio.unlock();
@@ -511,6 +513,7 @@ export class HudController {
     this.el.fxPsychVal.textContent = psych < 0.75 ? 'Calm' : (psych > 1.3 ? 'Hypernova' : 'Cosmic');
     this.el.fxQuality.value = st.quality || 'ultra';
     this.el.fxFlowPulse.checked = st.flowPulse !== false;
+    if (this.el.chkHarmonicFocus) this.el.chkHarmonicFocus.checked = st.harmonicFocus !== false;
     this.el.fxReduced.checked = Boolean(st.reducedMotion);
     this.el.fxStargazer.checked = Boolean(st.stargazer);
     this.el.fxUnlock.checked = Boolean(st.unlockAll);
@@ -846,6 +849,7 @@ export class HudController {
     input.addEventListener('input', () => {
       const v = Number(input.value);
       this.app.pushCoalescedUndo(`slider:${label}`);
+      this.app._noteSculptActivity();
       valSpan.textContent = fmt(v);
       onChange(v);
     });
