@@ -33,6 +33,10 @@ export const PHYSICS = {
   MIN_LAUNCH_SPEED: 80,
   MAX_LAUNCH_SPEED: 540,
   DEFAULT_LAUNCH_SPEED: 260,
+  /** Max seconds between harmonic flow events before combo chain resets */
+  FLOW_COMBO_WINDOW: 1.8,
+  /** Max miss distance (world units outside beacon capture radius) to show near-miss marker */
+  NEAR_MISS_MAX_DIST: 180,
 };
 
 export const BODY_TYPES = {
@@ -121,7 +125,231 @@ export const STORAGE_KEYS = {
   SETTINGS: 'antigravity_solstice_settings_v2',
   DRIFT_V1: 'antigravity_solstice_drift_v1',
   DRIFT: 'antigravity_solstice_drift_v2',
+  DAILY: 'antigravity_solstice_daily_v1',
 };
+
+export const ACT_CLEAR_REQUIREMENT = 4;
+
+/**
+ * Normalize or migrate a single sector progress entry (cleanly migrates legacy `{ stars, rank }`
+ * entries where `stars >= 1` -> `ignite: true` and `stars >= 3` -> `stardust: true`).
+ */
+export function normalizeSectorProgress(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ignite: false,
+      stardust: false,
+      precision: false,
+      stargazer: false,
+      resonance: false,
+      bestTime: null,
+      bestShots: null,
+      stars: 0,
+    };
+  }
+  const hasMedals =
+    typeof raw.ignite === 'boolean' ||
+    typeof raw.stardust === 'boolean' ||
+    typeof raw.precision === 'boolean';
+  const legacyStars = Number(raw.stars) || 0;
+
+  const ignite = hasMedals ? Boolean(raw.ignite) : legacyStars >= 1;
+  const stardust = hasMedals ? Boolean(raw.stardust) : legacyStars >= 3;
+  const precision = hasMedals ? Boolean(raw.precision) : false;
+  const stargazer = Boolean(raw.stargazer);
+  const resonance = Boolean(raw.resonance);
+  const bestTime =
+    typeof raw.bestTime === 'number' && Number.isFinite(raw.bestTime) && raw.bestTime > 0
+      ? Number(raw.bestTime.toFixed(2))
+      : null;
+  const bestShots =
+    typeof raw.bestShots === 'number' && Number.isFinite(raw.bestShots) && raw.bestShots > 0
+      ? Math.round(raw.bestShots)
+      : null;
+  const stars = (ignite ? 1 : 0) + (stardust ? 1 : 0) + (precision ? 1 : 0);
+
+  return {
+    ignite,
+    stardust,
+    precision,
+    stargazer,
+    resonance,
+    bestTime,
+    bestShots,
+    stars,
+  };
+}
+
+/** Migrate an entire `STORAGE_KEYS.PROGRESS` dictionary in-place-safe fashion */
+export function migrateProgressMap(rawMap) {
+  const progress = {};
+  let migrated = false;
+  if (!rawMap || typeof rawMap !== 'object') return { progress, migrated };
+
+  for (const [sectorId, entry] of Object.entries(rawMap)) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (
+      'rank' in entry ||
+      typeof entry.ignite !== 'boolean' ||
+      typeof entry.stardust !== 'boolean' ||
+      typeof entry.precision !== 'boolean'
+    ) {
+      migrated = true;
+    }
+    progress[sectorId] = normalizeSectorProgress(entry);
+  }
+  return { progress, migrated };
+}
+
+/** Evaluate medals & optional badges earned on a single clearing flight */
+export function evaluateFlightMedals(world, settings = {}) {
+  const totalMotes = world.motes?.length || 0;
+  const collectedMotes = (world.motes || []).filter(m => m.collected).length;
+  const shots = Math.max(1, Math.round(world.shotsFired || 1));
+  const placedNodes = world.placedNodes || 0;
+  const parNodes = world.parNodes ?? 0;
+  const parShots = world.parShots ?? 3;
+
+  const ignite = true;
+  const stardust = totalMotes === 0 || collectedMotes >= totalMotes;
+  const precision = placedNodes <= parNodes && shots <= parShots;
+  const stargazer = Boolean(settings?.stargazer);
+  const resonance = Boolean(ignite && stardust && precision);
+  const flightTime = Number(Math.max(0.01, world.simTime || 0).toFixed(2));
+  const stars = (ignite ? 1 : 0) + (stardust ? 1 : 0) + (precision ? 1 : 0);
+
+  return {
+    ignite,
+    stardust,
+    precision,
+    stargazer,
+    resonance,
+    stars,
+    shots,
+    parShots,
+    placedNodes,
+    parNodes,
+    collectedMotes,
+    totalMotes,
+    flightTime,
+  };
+}
+
+/** Merge a clearing flight's medals into persistent sector progress */
+export function mergeSectorProgress(prevEntry, flight) {
+  const prev = normalizeSectorProgress(prevEntry);
+  const isNewBestTime = prev.bestTime !== null && flight.flightTime < prev.bestTime;
+  const bestTime = prev.bestTime === null ? flight.flightTime : Math.min(prev.bestTime, flight.flightTime);
+  const bestShots = prev.bestShots === null ? flight.shots : Math.min(prev.bestShots, flight.shots);
+
+  const ignite = prev.ignite || flight.ignite;
+  const stardust = prev.stardust || flight.stardust;
+  const precision = prev.precision || flight.precision;
+  const stargazer = prev.stargazer || flight.stargazer;
+  const resonance = prev.resonance || flight.resonance;
+  const stars = (ignite ? 1 : 0) + (stardust ? 1 : 0) + (precision ? 1 : 0);
+
+  const record = {
+    ignite,
+    stardust,
+    precision,
+    stargazer,
+    resonance,
+    bestTime,
+    bestShots,
+    stars,
+  };
+
+  return {
+    record,
+    flight,
+    isNewBestTime,
+    newlyEarned: {
+      ignite: !prev.ignite && ignite,
+      stardust: !prev.stardust && stardust,
+      precision: !prev.precision && precision,
+      stargazer: !prev.stargazer && stargazer,
+      resonance: !prev.resonance && resonance,
+    },
+  };
+}
+
+/** Compute Act I–III clear counts and soft-gated unlock status */
+export function getActUnlockState(progressMap = {}, unlockAll = false, levels = null) {
+  const clearedByAct = { 1: 0, 2: 0, 3: 0 };
+  const totalByAct = { 1: 0, 2: 0, 3: 0 };
+  const isCleared = (entry) => Boolean(entry?.ignite) || (Number(entry?.stars) || 0) >= 1;
+
+  if (Array.isArray(levels) && levels.length > 0) {
+    for (const lvl of levels) {
+      const act = lvl.act || 1;
+      totalByAct[act] = (totalByAct[act] || 0) + 1;
+      if (isCleared(progressMap?.[lvl.id])) {
+        clearedByAct[act] = (clearedByAct[act] || 0) + 1;
+      }
+    }
+  } else {
+    for (let i = 1; i <= 18; i++) {
+      const act = i <= 6 ? 1 : (i <= 12 ? 2 : 3);
+      const id = `sol-${String(i).padStart(2, '0')}`;
+      totalByAct[act] += 1;
+      if (isCleared(progressMap?.[id])) {
+        clearedByAct[act] += 1;
+      }
+    }
+  }
+
+  const req = ACT_CLEAR_REQUIREMENT;
+  const act2Unlocked = Boolean(unlockAll) || clearedByAct[1] >= req;
+  const act3Unlocked = Boolean(unlockAll) || (act2Unlocked && clearedByAct[2] >= req);
+
+  return {
+    unlockAll: Boolean(unlockAll),
+    requirement: req,
+    clearedByAct,
+    totalByAct,
+    acts: {
+      1: {
+        unlocked: true,
+        cleared: clearedByAct[1],
+        total: totalByAct[1],
+        lockText: '',
+      },
+      2: {
+        unlocked: act2Unlocked,
+        cleared: clearedByAct[2],
+        total: totalByAct[2],
+        prevCleared: clearedByAct[1],
+        prevTotal: totalByAct[1],
+        lockText: act2Unlocked ? '' : `Clear ${req}/${totalByAct[1]} in Act I to unlock Act II`,
+      },
+      3: {
+        unlocked: act3Unlocked,
+        cleared: clearedByAct[3],
+        total: totalByAct[3],
+        prevCleared: clearedByAct[2],
+        prevTotal: totalByAct[2],
+        lockText: act3Unlocked ? '' : `Clear ${req}/${totalByAct[2]} in Act II to unlock Act III`,
+      },
+    },
+  };
+}
+
+/** Check whether a campaign sector (by index 0..17 or level object) is unlocked */
+export function isSectorUnlocked(levelOrIndex, progressMap = {}, unlockAll = false, levels = null) {
+  let act = 1;
+  if (typeof levelOrIndex === 'number') {
+    if (Array.isArray(levels) && levels[levelOrIndex]) {
+      act = levels[levelOrIndex].act || (Math.floor(levelOrIndex / 6) + 1);
+    } else {
+      act = Math.min(3, Math.max(1, Math.floor(levelOrIndex / 6) + 1));
+    }
+  } else if (levelOrIndex && typeof levelOrIndex === 'object') {
+    act = levelOrIndex.act || 1;
+  }
+  const state = getActUnlockState(progressMap, unlockAll, levels);
+  return Boolean(state.acts[act]?.unlocked);
+}
 
 /** Unified Aim Handle geometry shared by OverlayRenderer, hit-testing & drag inverse */
 export const AIM_HANDLE = {

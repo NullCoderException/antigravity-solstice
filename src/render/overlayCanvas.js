@@ -69,8 +69,14 @@ export class OverlayRenderer {
     this.canvas.height = Math.floor(this.cssHeight * this.dpr);
   }
 
-  addRing(x, y, maxRadius = 110, color = '#ffe394', duration = 0.75, lineWidth = 2.2) {
-    this.rings.push({ x, y, maxRadius, color, age: 0, duration, lineWidth });
+  addRing(x, y, maxRadius = 110, color = '#ffe394', duration = 0.75, lineWidth = 2.2, dualColor = null) {
+    this.rings.push({ x, y, maxRadius, color, dualColor, age: 0, duration, lineWidth });
+  }
+
+  /** Transcendent golden-cyan constellation shockwave ring triggered on sector clear */
+  addConstellationShockwave(x, y, maxRadius = 430) {
+    this.addRing(x, y, maxRadius, '#ffe394', 1.35, 3.2, '#38f5c7');
+    this.addRing(x, y, maxRadius * 0.72, '#38f5c7', 1.15, 2.0);
   }
 
   addCallout(x, y, text, color = '#ffe394', duration = 1.35) {
@@ -139,9 +145,19 @@ export class OverlayRenderer {
       }
     }
 
-    // 5. Previous Shot Ghost Trail
+    // 5. Previous Shot Ghost Trail & Closest-Approach Near-Miss Marker
     if (world.ghostTrails && world.ghostTrails.length > 0 && world.mode !== 'sandbox' && !uiState.cinemaMode) {
       this._drawGhostTrails(ctx, world.ghostTrails, w2s);
+    }
+    if (
+      world.nearMissMarker &&
+      world.nearMissMarker.minDist <= PHYSICS.NEAR_MISS_MAX_DIST &&
+      world.mode !== 'sandbox' &&
+      !uiState.cinemaMode &&
+      !uiState.titleOpen &&
+      (world.status === 'failed' || world.status === 'ready')
+    ) {
+      this._drawNearMissMarker(ctx, world.nearMissMarker, camera, w2s);
     }
 
     // 6. Real-time Predictive Trajectory
@@ -626,6 +642,78 @@ export class OverlayRenderer {
     }
   }
 
+  /** Clean, non-cluttered closest-approach marker ("Missed by 14 u") beside the ghost trail */
+  _drawNearMissMarker(ctx, nm, camera, w2s) {
+    const p = w2s(nm.x, nm.y);
+    const b = w2s(nm.beaconX, nm.beaconY);
+    const dx = p.x - b.x;
+    const dy = p.y - b.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const ux = dx / d;
+    const uy = dy / d;
+    const capturePx = ((nm.beaconRadius || 28) + 6) * camera.zoom;
+    const rimX = b.x + ux * Math.min(d, capturePx);
+    const rimY = b.y + uy * Math.min(d, capturePx);
+
+    const distUnits = Math.max(1, Math.round(nm.minDist));
+    const label = `Missed by ${distUnits} u`;
+
+    ctx.save();
+    // Dotted range line from beacon capture rim to closest approach point
+    ctx.strokeStyle = 'rgba(255, 206, 126, 0.52)';
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath();
+    ctx.moveTo(rimX, rimY);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+
+    // Crisp closest-approach reticle on the ghost trail
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#090e20';
+    ctx.strokeStyle = '#ffd58a';
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 4.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff4d8';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Compact glass pill positioned away from the beacon so the socket stays completely clear
+    ctx.font = `600 10.5px ${MONO}`;
+    const padX = 8;
+    const pillH = 20;
+    const pillW = Math.ceil(ctx.measureText(label).width) + padX * 2;
+    const rawCx = p.x + ux * 22;
+    const rawCy = p.y + uy * 18 - (Math.abs(uy) < 0.35 ? 14 : 0);
+    const cx = Math.max(pillW * 0.5 + 12, Math.min(this.cssWidth - pillW * 0.5 - 12, rawCx));
+    const cy = Math.max(66, Math.min(this.cssHeight - 82, rawCy));
+    const rx = cx - pillW * 0.5;
+    const ry = cy - pillH * 0.5;
+
+    ctx.fillStyle = 'rgba(8, 12, 26, 0.86)';
+    ctx.strokeStyle = 'rgba(255, 208, 130, 0.46)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(rx, ry, pillW, pillH, 999);
+    } else {
+      ctx.rect(rx, ry, pillW, pillH);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffd896';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cx, cy + 0.5);
+    ctx.restore();
+  }
+
   _drawGhostTrails(ctx, ghostTrails, w2s) {
     ctx.save();
     ctx.strokeStyle = 'rgba(217, 179, 108, 0.24)';
@@ -1008,12 +1096,22 @@ export class OverlayRenderer {
       const t = r.age / r.duration;
       const ease = 1 - Math.pow(1 - t, 3);
       const s = w2s(r.x, r.y);
+      const rad = r.maxRadius * ease * camera.zoom;
       ctx.save();
-      ctx.strokeStyle = r.color;
-      ctx.globalAlpha = (1 - t) * 0.85;
+      if (r.dualColor && rad > 4) {
+        const grad = ctx.createRadialGradient(s.x, s.y, Math.max(1, rad * 0.75), s.x, s.y, rad + 6);
+        grad.addColorStop(0, r.dualColor);
+        grad.addColorStop(1, r.color);
+        ctx.strokeStyle = grad;
+        ctx.shadowColor = r.color;
+        ctx.shadowBlur = 14 * (1 - t);
+      } else {
+        ctx.strokeStyle = r.color;
+      }
+      ctx.globalAlpha = (1 - t) * 0.88;
       ctx.lineWidth = r.lineWidth * (1 - t * 0.5);
       ctx.beginPath();
-      ctx.arc(s.x, s.y, r.maxRadius * ease * camera.zoom, 0, Math.PI * 2);
+      ctx.arc(s.x, s.y, rad, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }

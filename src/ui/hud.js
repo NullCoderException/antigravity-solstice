@@ -7,9 +7,17 @@
  *  - Plus the Constellation Map & Mode Sheet, near-node popover, coach-marks and victory card
  */
 
-import { BODY_TYPES, PHYSICS, VISUAL_THEMES, getMassBounds, getMassRingRadiusPx } from '../sim/constants.js';
+import {
+  BODY_TYPES,
+  PHYSICS,
+  VISUAL_THEMES,
+  getMassBounds,
+  getMassRingRadiusPx,
+  normalizeSectorProgress,
+} from '../sim/constants.js';
 import { computeCircularOrbitVelocity } from '../sim/physics.js';
 import { CAMPAIGN_ACTS, CAMPAIGN_LEVELS, SANDBOX_PRESETS, encodeLevelCode } from '../sim/levels.js';
+import { DAILY_STAGES } from '../sim/driftGenerator.js';
 
 const HINT_AUTO_MS = 6500;
 const HINT_RECALL_MS = 9000;
@@ -107,18 +115,30 @@ export class HudController {
       popover: $('popover'),
       inspTitle: $('insp-title'),
       inspBody: $('insp-body'),
-      victoryModal: $('victory-modal'),
+      victoryStrip: $('victory-strip'),
+      vicEyebrow: $('vic-eyebrow'),
       vicTitle: $('vic-title'),
-      vicStars: $('vic-stars'),
-      vicRank: $('vic-rank'),
-      vicMotes: $('vic-motes'),
-      vicSpeed: $('vic-speed'),
+      vicMedals: $('vic-medals'),
+      vicShots: $('vic-shots'),
       vicTime: $('vic-time'),
+      vicBest: $('vic-best'),
+      vicReplayLabel: $('vic-replay-label'),
+      vicNextLabel: $('vic-next-label'),
+      titleDailyLabel: $('title-daily-label'),
+      titleDailyBadge: $('title-daily-badge'),
       mapModal: $('map-modal'),
+      mapPanelCampaign: $('map-panel-campaign'),
+      mapPanelDrift: $('map-panel-drift'),
+      mapPanelSandbox: $('map-panel-sandbox'),
       mapConstellationSvg: $('map-constellation-svg'),
+      mapActGates: $('map-act-gates'),
       mapSectorsGrid: $('map-sectors-grid'),
       mapPresetsGrid: $('map-presets-grid'),
       mapSummary: $('map-summary'),
+      dailySheetDate: $('daily-sheet-date'),
+      dailySheetStats: $('daily-sheet-stats'),
+      btnSheetDaily: $('btn-sheet-daily'),
+      endlessSheetStats: $('endless-sheet-stats'),
       helpModal: $('help-modal'),
       toast: $('toast'),
     };
@@ -127,8 +147,10 @@ export class HudController {
     this._pipKey = '';
     this._popoverSide = null;
     this._popoverSize = null;
+    this._activeMapTab = 'campaign';
     this._populateMenus();
     this._bindEvents();
+    this.syncTitleDaily();
   }
 
   _populateMenus() {
@@ -169,6 +191,13 @@ export class HudController {
       this.dismissTitle();
       this.app.loadSandboxPreset(0);
     });
+    on('btn-start-daily', () => {
+      this.app.audio.unlock();
+      this.dismissTitle();
+      const daily = this.app.getTodayDailyState();
+      const resumeStage = daily.completed ? 0 : Math.min(DAILY_STAGES - 1, daily.stage || 0);
+      this.app.startDailyDrift(resumeStage, true, Boolean(daily.completed));
+    });
 
     // Constellation Map & Mode Sheet
     on('btn-map', () => this.openMapModal());
@@ -177,14 +206,22 @@ export class HudController {
     on('btn-share', () => this._share());
     document.querySelectorAll('.mode-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const mode = btn.dataset.mode;
-        this.app.audio.unlock();
-        this.closeSheet();
-        if (mode === this.app.world.mode) return;
-        if (mode === 'campaign') this.app.loadCampaignLevel(this.app.currentLevelIndex);
-        else if (mode === 'drift') this.app.startCosmicDrift(null, true);
-        else this.app.loadSandboxPreset(this.app.currentPresetIndex);
+        this._setMapTab(btn.dataset.mode);
       });
+    });
+    on('btn-sheet-daily', () => {
+      this.app.audio.unlock();
+      const daily = this.app.getTodayDailyState();
+      const resumeStage = daily.completed ? 0 : Math.min(DAILY_STAGES - 1, daily.stage || 0);
+      this.closeModals();
+      this.dismissTitle();
+      this.app.startDailyDrift(resumeStage, true, Boolean(daily.completed));
+    });
+    on('btn-sheet-endless', () => {
+      this.app.audio.unlock();
+      this.closeModals();
+      this.dismissTitle();
+      this.app.startCosmicDrift(null, true);
     });
 
     // Corner controls
@@ -197,7 +234,7 @@ export class HudController {
       this.app.updateSettings({ psychedelia: Number(this.el.fxPsychSlider.value) });
     });
     this.el.fxQuality.addEventListener('change', () => {
-      this.app.updateSettings({ quality: this.el.fxQuality.value });
+      this.app.updateSettings({ quality: this.el.fxQuality.value }, { userLockedQuality: true });
     });
     this.el.fxGrid.addEventListener('change', () => this.app.toggleGrid());
     for (const [el, key] of [
@@ -229,7 +266,8 @@ export class HudController {
 
     // Dock
     this.el.btnLaunch.addEventListener('click', () => {
-      if (this._launchIsReset()) this.app.resetCurrentFlight();
+      if (this.app.world.status === 'won') this.app.replayCurrentSector();
+      else if (this._launchIsReset()) this.app.resetCurrentFlight();
       else this.app.triggerLaunch();
     });
     this.el.btnUndo.addEventListener('click', () => this.app.undo());
@@ -257,11 +295,11 @@ export class HudController {
 
     on('insp-close', () => this.app.selectEntity(null));
     on('btn-vic-replay', () => {
-      this.closeModals();
-      this.app.resetCurrentFlight();
+      this.hideVictory();
+      this.app.replayCurrentSector();
     });
     on('btn-vic-next', () => {
-      this.closeModals();
+      this.hideVictory();
       this.app.nextLevel();
     });
 
@@ -376,15 +414,32 @@ export class HudController {
     this._positionPopover();
   }
 
+  syncTitleDaily() {
+    if (!this.el.titleDailyLabel || !this.el.titleDailyBadge) return;
+    const daily = this.app.getTodayDailyState();
+    this.el.titleDailyBadge.textContent = `${daily.date} UTC`;
+    if (daily.completed) {
+      const best = daily.bestShots ?? daily.totalShots;
+      this.el.titleDailyLabel.textContent = `Daily Complete · ${best} ${best === 1 ? 'Shot' : 'Shots'} (${daily.oneShotSolves}/${DAILY_STAGES} 1-Shot)`;
+    } else if ((daily.stage || 0) > 0) {
+      this.el.titleDailyLabel.textContent = `Daily Constellation · Stage ${daily.stage + 1}/${DAILY_STAGES}`;
+    } else {
+      this.el.titleDailyLabel.textContent = 'Daily Constellation · 3-Stage Journey';
+    }
+  }
+
   syncAll() {
     const w = this.app.world;
     const isDrift = w.mode === 'drift';
+    const isDaily = Boolean(w.daily);
     const isSandbox = w.mode === 'sandbox';
 
-    this.el.sectorCode.textContent = isSandbox ? 'ARCHITECT' : (isDrift ? 'DRIFT' : w.code);
-    this.el.sectorTitle.textContent = isDrift
-      ? `Constellation #${parseInt(w.code.split('-')[1], 10) || 1}`
-      : w.title;
+    this.el.sectorCode.textContent = isSandbox ? 'ARCHITECT' : (isDaily ? w.code : (isDrift ? 'DRIFT' : w.code));
+    this.el.sectorTitle.textContent = isDaily
+      ? `${w.title}`
+      : (isDrift
+        ? `Constellation #${parseInt(w.code.split('-')[1], 10) || 1}`
+        : w.title);
     this.el.btnMap.title = `${w.title} — Constellation Map, Modes, Help & Share`;
 
     this.el.rail.classList.toggle('hidden', !isSandbox);
@@ -421,12 +476,25 @@ export class HudController {
     this.el.btnNextLevel.classList.toggle('hidden', isSandbox);
     if (w.mode === 'campaign') {
       this.el.btnPrevLevel.disabled = this.app.currentLevelIndex <= 0;
-      this.el.btnNextLevel.disabled = this.app.currentLevelIndex >= CAMPAIGN_LEVELS.length - 1;
-      this.el.btnNextLevel.title = 'Next Sector';
+      const nextIdx = this.app.currentLevelIndex + 1;
+      const atEnd = nextIdx >= CAMPAIGN_LEVELS.length;
+      const nextUnlocked = !atEnd && this.app.isCampaignIndexUnlocked(nextIdx);
+      this.el.btnNextLevel.disabled = atEnd || !nextUnlocked;
+      if (atEnd) {
+        this.el.btnNextLevel.title = 'Final Campaign Sector';
+      } else if (!nextUnlocked) {
+        const nextAct = CAMPAIGN_LEVELS[nextIdx]?.act || 2;
+        const lockText = this.app.getActUnlocks().acts[nextAct]?.lockText || 'Locked Act';
+        this.el.btnNextLevel.title = `Locked · ${lockText}`;
+      } else {
+        this.el.btnNextLevel.title = 'Next Sector';
+      }
     } else if (isDrift) {
       this.el.btnPrevLevel.disabled = true;
       this.el.btnNextLevel.disabled = false;
-      this.el.btnNextLevel.title = 'Skip to Fresh Constellation (Resets Streak)';
+      this.el.btnNextLevel.title = isDaily
+        ? 'Exit Daily to Fresh Endless Constellation'
+        : 'Skip to Fresh Constellation (Resets Streak)';
     }
 
     // Drawer controls mirror live state (shortcuts change it too)
@@ -450,6 +518,7 @@ export class HudController {
       btn.classList.toggle('active', Number(btn.dataset.scale) === this.app.timeScale);
     });
 
+    this.syncTitleDaily();
     this.syncUndo();
     this.syncLiveStats();
     this.syncInspector();
@@ -472,19 +541,27 @@ export class HudController {
       ['Mirrors', PIPS.mirror, reqMirrors.map(m => m.struck)],
     ].filter(([, , flags]) => flags.length > 0);
 
-    const key = `${groups.map(([n, , f]) => n + f.map(Number).join('')).join('|')}|${w.placedNodes}/${w.parNodes}`;
+    const key = `${groups.map(([n, , f]) => n + f.map(Number).join('')).join('|')}|${w.placedNodes}/${w.parNodes}|${w.shotsFired}/${w.parShots}`;
     if (key === this._pipKey) return;
     this._pipKey = key;
 
+    const medalTip = `Medals — Ignite: Clear sector · Stardust: Collect all ${w.motes.length} motes · Precision: ≤${w.parNodes} nodes & ≤${w.parShots} shots`;
     let html = groups.map(([name, draw, flags]) =>
       // Fill left to right so progress reads as a meter, whatever order they were collected in
-      `<span class="pip-group" title="${name}">${[...flags].sort((a, b) => b - a).map(draw).join('')}</span>`).join('');
+      `<span class="pip-group" title="${name} · ${medalTip}">${[...flags].sort((a, b) => b - a).map(draw).join('')}</span>`).join('');
     const label = groups.map(([name, , flags]) => `${name} ${flags.filter(Boolean).length} of ${flags.length}`);
     if (w.parNodes > 0) {
       const over = w.placedNodes > w.parNodes;
       const dots = Array.from({ length: w.parNodes }, (_, i) => `<i class="par-dot${i < w.placedNodes ? ' on' : ''}"></i>`).join('');
-      html += `<span class="pip-group pip-par${over ? ' over' : ''}" title="Nodes placed / par">PAR ${dots}</span>`;
+      html += `<span class="pip-group pip-par${over ? ' over' : ''}" title="${medalTip}">PAR ${dots}</span>`;
       label.push(`${w.placedNodes} nodes placed, par ${w.parNodes}`);
+    }
+    if (w.mode === 'campaign' && w.parShots > 0) {
+      const overShots = w.shotsFired > w.parShots;
+      html += `<span class="pip-group pip-par${overShots ? ' over' : ''}" title="${medalTip}">${w.shotsFired}/${w.parShots} SHOTS</span>`;
+      label.push(`${w.shotsFired} of ${w.parShots} par shots`);
+    } else if (w.daily) {
+      html += `<span class="pip-group pip-par" title="Daily Constellation shots">${w.shotsFired} ${w.shotsFired === 1 ? 'SHOT' : 'SHOTS'}</span>`;
     }
     this.el.pips.innerHTML = html;
     this.el.pips.setAttribute('aria-label', label.join(', '));
@@ -799,90 +876,258 @@ export class HudController {
     return btn;
   }
 
-  showVictory(world, stars, rank = 'S') {
+  /** Non-blocking bottom victory strip for Campaign sectors */
+  showVictory(world, merged) {
+    const f = merged.flight;
+    this.el.vicEyebrow.textContent = f.resonance
+      ? 'RESONANCE HARMONY · ALL 3 MEDALS IN ONE FLIGHT'
+      : 'SOLSTICE RELAY IGNITED';
     this.el.vicTitle.textContent = `${world.code} · ${world.title}`;
-    this.el.vicStars.textContent = '★'.repeat(stars) + '☆'.repeat(3 - stars);
-    this.el.vicRank.textContent = `FLOW RANK ${rank} · PEAK CHAIN ${Math.max(1, world.maxFlowCombo)}×`;
-    const motes = world.motes.filter(m => m.collected).length;
-    this.el.vicMotes.textContent = `${motes} / ${world.motes.length}`;
-    const peak = Math.round(Math.max(0, ...world.probes.map(p => p.maxSpeed || 0)));
-    this.el.vicSpeed.textContent = `${peak} u/s`;
-    this.el.vicTime.textContent = `${world.simTime.toFixed(2)} s`;
 
-    const isLast = this.app.currentLevelIndex >= CAMPAIGN_LEVELS.length - 1;
-    document.getElementById('btn-vic-next').textContent = isLast ? 'Enter Cosmic Drift →' : 'Next Sector →';
-    this.el.victoryModal.classList.remove('hidden');
+    const chips = [
+      {
+        cls: `m-ignite${f.ignite ? ' earned' : ''}`,
+        text: '✦ Ignite',
+        tip: 'Ignite Medal: Clear all beacons, required gates & resonant mirrors',
+      },
+      {
+        cls: `m-stardust${f.stardust ? ' earned' : ''}`,
+        text: f.stardust ? '❖ Stardust' : `❖ Stardust (${f.collectedMotes}/${f.totalMotes})`,
+        tip: `Stardust Medal: Collect all ${f.totalMotes} Stardust Motes in the clearing flight`,
+      },
+      {
+        cls: `m-precision${f.precision ? ' earned' : ''}`,
+        text: f.precision
+          ? '◎ Precision'
+          : `◎ Precision (${f.placedNodes}/${f.parNodes}N · ${f.shots}/${f.parShots}S)`,
+        tip: `Precision Medal: Clear within ≤${f.parNodes} placed nodes and ≤${f.parShots} shots`,
+      },
+    ];
+    if (f.resonance) {
+      chips.push({
+        cls: 'earned badge-resonance',
+        text: '✧ Resonance',
+        tip: 'Resonance Mark: Ignite + Stardust + Precision earned in a single flight',
+      });
+    }
+    if (f.stargazer) {
+      chips.push({
+        cls: 'earned badge-stargazer',
+        text: '☾ Stargazer',
+        tip: 'Stargazer Crest: Cleared with Stargazer short trajectory preview enabled',
+      });
+    }
+
+    this.el.vicMedals.innerHTML = chips
+      .map(c => `<span class="medal-chip ${c.cls}" title="${c.tip}">${c.text}</span>`)
+      .join('');
+
+    this.el.vicShots.textContent = `${f.shots} / ${f.parShots} ${f.shots === 1 ? 'SHOT' : 'SHOTS'}`;
+    this.el.vicTime.textContent = `${f.flightTime.toFixed(2)} s`;
+    this.el.vicBest.classList.toggle('hidden', !merged.isNewBestTime);
+    this.el.vicReplayLabel.textContent = 'Replay';
+
+    const nextIdx = this.app.currentLevelIndex + 1;
+    const isLast = nextIdx >= CAMPAIGN_LEVELS.length;
+    const nextUnlocked = !isLast && this.app.isCampaignIndexUnlocked(nextIdx);
+    if (isLast) {
+      this.el.vicNextLabel.textContent = 'Cosmic Drift';
+    } else if (!nextUnlocked) {
+      const nextAct = CAMPAIGN_LEVELS[nextIdx]?.act || 2;
+      this.el.vicNextLabel.textContent = `Star Chart (Act ${nextAct === 2 ? 'II' : 'III'})`;
+    } else {
+      this.el.vicNextLabel.textContent = 'Next Sector';
+    }
+
+    document.body.classList.add('victory-open');
+    this.el.victoryStrip.classList.remove('hidden');
   }
 
-  /** Render an interactive glowing 3-Act Constellation Map + Sector Cards */
-  openMapModal() {
+  /** Non-blocking bottom victory strip for completing the 3-Constellation UTC Daily Journey */
+  showDailyVictory(world, summary) {
+    this.el.vicEyebrow.textContent = `DAILY CONSTELLATION COMPLETE · ${summary.date} UTC`;
+    this.el.vicTitle.textContent = `${DAILY_STAGES}/${DAILY_STAGES} Astral Alignments Awakened`;
+
+    const chips = [
+      {
+        cls: 'earned m-ignite',
+        text: `✦ ${summary.date} UTC`,
+        tip: 'Deterministic UTC Daily Constellation badge',
+      },
+      {
+        cls: `m-precision${summary.oneShotSolves > 0 ? ' earned' : ''}`,
+        text: `◎ ${summary.oneShotSolves}/${DAILY_STAGES} 1-Shot Cleans`,
+        tip: 'Constellations solved on the very first launch',
+      },
+      {
+        cls: `m-stardust${summary.motesCollected >= DAILY_STAGES * 3 ? ' earned' : ''}`,
+        text: `❖ ${summary.motesCollected}/${DAILY_STAGES * 3} Stardust`,
+        tip: 'Total Stardust Motes gathered across today’s 3 constellations',
+      },
+    ];
+    this.el.vicMedals.innerHTML = chips
+      .map(c => `<span class="medal-chip ${c.cls}" title="${c.tip}">${c.text}</span>`)
+      .join('');
+
+    this.el.vicShots.textContent = `${summary.totalShots} TOTAL ${summary.totalShots === 1 ? 'SHOT' : 'SHOTS'}`;
+    this.el.vicTime.textContent = `${world.simTime.toFixed(2)} s final`;
+    this.el.vicBest.classList.toggle('hidden', !summary.isNewBestShots);
+    this.el.vicReplayLabel.textContent = 'Replay Daily';
+    this.el.vicNextLabel.textContent = 'Endless Drift';
+
+    document.body.classList.add('victory-open');
+    this.el.victoryStrip.classList.remove('hidden');
+  }
+
+  hideVictory() {
+    document.body.classList.remove('victory-open');
+    this.el.victoryStrip.classList.add('hidden');
+  }
+
+  _setMapTab(mode) {
+    const tab = (mode === 'drift' || mode === 'sandbox') ? mode : 'campaign';
+    this._activeMapTab = tab;
+    document.querySelectorAll('.mode-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mode === tab);
+    });
+    this.el.mapPanelCampaign.classList.toggle('hidden', tab !== 'campaign');
+    this.el.mapPanelDrift.classList.toggle('hidden', tab !== 'drift');
+    this.el.mapPanelSandbox.classList.toggle('hidden', tab !== 'sandbox');
+  }
+
+  /** Render an interactive glowing 3-Act Constellation Map + Daily/Endless Drift + Sandbox Cards */
+  openMapModal(preferredTab = null) {
+    const initialTab = preferredTab || this.app.world.mode || 'campaign';
+    this.renderMapSheet(initialTab);
+    this.app.uiState.sheetOpen = true;
+    this.el.mapModal.classList.remove('hidden');
+  }
+
+  renderMapSheet(tab = this._activeMapTab) {
     const progress = this.app.progress;
-    const totalStars = CAMPAIGN_LEVELS.reduce((acc, l) => acc + (progress[l.id]?.stars || 0), 0);
-    const maxStars = CAMPAIGN_LEVELS.length * 3;
+    const unlockState = this.app.getActUnlocks();
+    const totalMedals = CAMPAIGN_LEVELS.reduce(
+      (acc, l) => acc + normalizeSectorProgress(progress[l.id]).stars,
+      0
+    );
+    const maxMedals = CAMPAIGN_LEVELS.length * 3;
     const bestDrift = this.app.driftState.bestStreak || 0;
-    this.el.mapSummary.textContent = `${totalStars} / ${maxStars} ★  ·  BEST COSMIC DRIFT STREAK: ${bestDrift}`;
+    const daily = this.app.getTodayDailyState();
+    const dailyTag = daily.completed
+      ? `  ·  DAILY ${daily.date}: ${daily.bestShots ?? daily.totalShots} SHOTS`
+      : '';
+    this.el.mapSummary.textContent = `${totalMedals} / ${maxMedals} MEDALS  ·  BEST COSMIC DRIFT STREAK: ${bestDrift}${dailyTag}`;
 
     // Build interactive SVG Constellation Star Chart (3 Acts connected in starlight!)
     const svg = this.el.mapConstellationSvg;
     const coords = [
       // Act I (Gold arc, left)
-      [52, 92], [94, 54], [148, 72], [192, 38], [234, 84], [272, 46],
+      [52, 94], [94, 56], [148, 74], [192, 40], [234, 86], [272, 48],
       // Act II (Mint wave, center)
-      [338, 96], [380, 48], [428, 76], [472, 34], [514, 82], [556, 44],
+      [338, 98], [380, 50], [428, 78], [472, 36], [514, 84], [556, 46],
       // Act III (Violet crown, right)
-      [622, 94], [666, 52], [710, 82], [752, 38], [794, 72], [842, 44],
+      [622, 96], [666, 54], [710, 84], [752, 40], [794, 74], [842, 46],
     ];
     let svgHtml = '';
     CAMPAIGN_ACTS.forEach((act) => {
       const [s, e] = act.range;
-      // Act title label
+      const actInfo = unlockState.acts[act.act];
+      const unlocked = Boolean(actInfo?.unlocked);
       const midX = (coords[s][0] + coords[e][0]) * 0.5;
-      svgHtml += `<text x="${midX}" y="16" text-anchor="middle" fill="${act.accent}" font-size="9.5" font-family="ui-monospace, monospace" letter-spacing="1.4" opacity="0.88">${act.name.toUpperCase()}</text>`;
+      const titleLabel = unlocked
+        ? `${act.name.toUpperCase()} (${actInfo.cleared}/${actInfo.total})`
+        : `${act.name.toUpperCase()} · LOCKED (${actInfo.prevCleared}/${unlockState.requirement})`;
+      svgHtml += `<text x="${midX}" y="16" text-anchor="middle" fill="${act.accent}" font-size="9.2" font-family="ui-monospace, monospace" letter-spacing="1.2" opacity="${unlocked ? 0.90 : 0.45}">${titleLabel}</text>`;
       for (let i = s; i < e; i++) {
-        const lit = (progress[CAMPAIGN_LEVELS[i].id]?.stars || 0) > 0;
-        svgHtml += `<line x1="${coords[i][0]}" y1="${coords[i][1]}" x2="${coords[i + 1][0]}" y2="${coords[i + 1][1]}" stroke="${act.accent}" stroke-width="${lit ? 2 : 1.1}" stroke-opacity="${lit ? 0.85 : 0.25}" stroke-dasharray="${lit ? '' : '3 4'}" />`;
+        const lit = unlocked && normalizeSectorProgress(progress[CAMPAIGN_LEVELS[i].id]).ignite;
+        svgHtml += `<line x1="${coords[i][0]}" y1="${coords[i][1]}" x2="${coords[i + 1][0]}" y2="${coords[i + 1][1]}" stroke="${act.accent}" stroke-width="${lit ? 2 : 1.1}" stroke-opacity="${unlocked ? (lit ? 0.85 : 0.25) : 0.12}" stroke-dasharray="${lit ? '' : '3 4'}" />`;
       }
     });
     CAMPAIGN_LEVELS.forEach((lvl, idx) => {
       const [cx, cy] = coords[idx];
       const act = CAMPAIGN_ACTS[(lvl.act || 1) - 1] || CAMPAIGN_ACTS[0];
-      const stars = progress[lvl.id]?.stars || 0;
+      const unlocked = Boolean(unlockState.acts[lvl.act || 1]?.unlocked);
+      const p = normalizeSectorProgress(progress[lvl.id]);
       const isCur = this.app.world.id === lvl.id;
-      const r = isCur ? 8.5 : (stars > 0 ? 6.8 : 5.0);
+      const r = isCur ? 8.5 : (p.ignite ? 6.8 : 5.0);
       svgHtml += `
-        <g class="const-node" data-idx="${idx}" style="cursor:pointer">
+        <g class="const-node" data-idx="${idx}" style="cursor:${unlocked ? 'pointer' : 'not-allowed'};opacity:${unlocked ? 1 : 0.36}">
           ${isCur ? `<circle cx="${cx}" cy="${cy}" r="14" fill="none" stroke="${act.accent}" stroke-width="1.3" stroke-opacity="0.7" />` : ''}
-          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${stars > 0 || isCur ? act.accent : '#182442'}" stroke="${act.accent}" stroke-width="1.5" />
-          <text x="${cx}" y="${cy + 20}" text-anchor="middle" fill="rgba(226,238,255,0.75)" font-size="8.5" font-family="ui-monospace, monospace">${String(idx + 1).padStart(2, '0')}</text>
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="${unlocked && (p.ignite || isCur) ? act.accent : '#182442'}" stroke="${act.accent}" stroke-width="1.5" />
+          <text x="${cx}" y="${cy + 20}" text-anchor="middle" fill="rgba(226,238,255,0.75)" font-size="8.5" font-family="ui-monospace, monospace">${unlocked ? String(idx + 1).padStart(2, '0') : '🔒'}</text>
         </g>`;
     });
     svg.innerHTML = svgHtml;
     svg.querySelectorAll('.const-node').forEach((g) => {
       g.addEventListener('click', () => {
         const idx = Number(g.dataset.idx);
+        if (!this.app.isCampaignIndexUnlocked(idx)) {
+          const actNum = CAMPAIGN_LEVELS[idx]?.act || 2;
+          const info = unlockState.acts[actNum];
+          this.showToast(`Locked · ${info.lockText} (${info.prevCleared}/${info.prevTotal} cleared)`, 2500);
+          return;
+        }
         this.closeModals();
         this.dismissTitle();
         this.app.loadCampaignLevel(idx, true);
       });
     });
 
-    // Sector Cards grouped cleanly
+    // Soft-gate progress banners for any currently locked Act
+    const gatePills = [];
+    for (const actNum of [2, 3]) {
+      const info = unlockState.acts[actNum];
+      if (!info.unlocked) {
+        gatePills.push(
+          `<div class="act-gate-pill">🔒 <span>${info.lockText}</span> <strong>(${info.prevCleared}/${info.prevTotal} cleared)</strong></div>`
+        );
+      }
+    }
+    this.el.mapActGates.innerHTML = gatePills.join('');
+
+    // Sector Cards with 3 independent medals + optional badges + par targets
     this.el.mapSectorsGrid.innerHTML = '';
     CAMPAIGN_LEVELS.forEach((lvl, idx) => {
-      const p = progress[lvl.id] || {};
-      const stars = p.stars || 0;
-      const rankBadge = p.rank ? `<span class="sc-rank">${p.rank}</span>` : '';
+      const p = normalizeSectorProgress(progress[lvl.id]);
+      const actInfo = unlockState.acts[lvl.act || 1];
+      const unlocked = Boolean(actInfo?.unlocked);
       const card = document.createElement('button');
-      card.className = `sector-card act-${lvl.act || 1}` + (this.app.world.id === lvl.id ? ' current' : '');
+      card.className =
+        `sector-card act-${lvl.act || 1}` +
+        (this.app.world.id === lvl.id ? ' current' : '') +
+        (unlocked ? '' : ' locked');
+      card.title = unlocked
+        ? `${lvl.code} ${lvl.title} — Ignite: Clear · Stardust: All 3 motes · Precision: ≤${lvl.parNodes} nodes & ≤${lvl.parShots} shots`
+        : `${actInfo.lockText} (${actInfo.prevCleared}/${actInfo.prevTotal} cleared)`;
+
+      const medalsHtml = unlocked
+        ? `<span class="sc-medals">
+            <span class="sc-m m-ignite${p.ignite ? ' on' : ''}" title="Ignite">✦</span>
+            <span class="sc-m m-stardust${p.stardust ? ' on' : ''}" title="Stardust">❖</span>
+            <span class="sc-m m-precision${p.precision ? ' on' : ''}" title="Precision">◎</span>
+            ${p.resonance ? '<span class="sc-m m-resonance on" title="Resonance Mark">✧</span>' : ''}
+            ${p.stargazer ? '<span class="sc-m m-stargazer on" title="Stargazer Crest">☾</span>' : ''}
+          </span>`
+        : '<span class="sc-medals">🔒</span>';
+
+      const parMeta = unlocked
+        ? `Par: ${lvl.parNodes}N · ${lvl.parShots}S${p.bestTime ? ` · ${p.bestTime.toFixed(2)}s` : ''}`
+        : actInfo.lockText;
+
       card.innerHTML = `
         <div class="sc-top">
           <span>${lvl.code}</span>
-          <span class="sc-stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)} ${rankBadge}</span>
+          ${medalsHtml}
         </div>
         <div class="sc-name">${lvl.title}</div>
         <div class="sc-sub">${lvl.subtitle}</div>
+        <div class="sc-par">${parMeta}</div>
       `;
       card.addEventListener('click', () => {
+        if (!this.app.isCampaignIndexUnlocked(idx)) {
+          this.showToast(`Locked · ${actInfo.lockText} (${actInfo.prevCleared}/${actInfo.prevTotal} cleared)`, 2500);
+          return;
+        }
         this.closeModals();
         this.dismissTitle();
         this.app.loadCampaignLevel(idx, true);
@@ -890,6 +1135,35 @@ export class HudController {
       this.el.mapSectorsGrid.appendChild(card);
     });
 
+    // Cosmic Drift & Daily Constellation Panel
+    this.el.dailySheetDate.textContent = `${daily.date} UTC`;
+    if (daily.completed) {
+      const best = daily.bestShots ?? daily.totalShots;
+      this.el.dailySheetStats.innerHTML = `
+        <span class="dfc-stat-pill">Status <strong>COMPLETE ✦</strong></span>
+        <span class="dfc-stat-pill">Total Shots <strong>${best}</strong></span>
+        <span class="dfc-stat-pill">1-Shot Cleans <strong>${daily.oneShotSolves}/${DAILY_STAGES}</strong></span>
+        <span class="dfc-stat-pill">Stardust <strong>${daily.motesCollected}/${DAILY_STAGES * 3}</strong></span>
+      `;
+      this.el.btnSheetDaily.textContent = 'Replay Today’s Daily Seed';
+    } else {
+      const stageNum = Math.min(DAILY_STAGES, (daily.stage || 0) + 1);
+      this.el.dailySheetStats.innerHTML = `
+        <span class="dfc-stat-pill">Progress <strong>Stage ${stageNum}/${DAILY_STAGES}</strong></span>
+        <span class="dfc-stat-pill">Shots So Far <strong>${daily.totalShots || 0}</strong></span>
+        <span class="dfc-stat-pill">1-Shot Cleans <strong>${daily.oneShotSolves || 0}/${DAILY_STAGES}</strong></span>
+      `;
+      this.el.btnSheetDaily.textContent = (daily.stage || 0) > 0
+        ? `Resume Daily Stage ${stageNum}/${DAILY_STAGES}`
+        : 'Play Daily Constellation →';
+    }
+
+    this.el.endlessSheetStats.innerHTML = `
+      <span class="dfc-stat-pill">Current Streak <strong>${this.app.driftState.streak || 0}</strong></span>
+      <span class="dfc-stat-pill">Best Streak <strong>${bestDrift}</strong></span>
+    `;
+
+    // Architect Sandbox Presets
     this.el.mapPresetsGrid.innerHTML = '';
     SANDBOX_PRESETS.forEach((p, idx) => {
       const card = document.createElement('button');
@@ -907,11 +1181,7 @@ export class HudController {
       this.el.mapPresetsGrid.appendChild(card);
     });
 
-    document.querySelectorAll('.mode-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.mode === this.app.world.mode);
-    });
-    this.app.uiState.sheetOpen = true;
-    this.el.mapModal.classList.remove('hidden');
+    this._setMapTab(tab);
   }
 
   closeSheet() {
@@ -925,7 +1195,7 @@ export class HudController {
 
   closeModals() {
     this.closeSheet();
-    this.el.victoryModal.classList.add('hidden');
+    this.hideVictory();
     this.el.helpModal.classList.add('hidden');
   }
 }

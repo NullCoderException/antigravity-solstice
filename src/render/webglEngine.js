@@ -29,7 +29,7 @@ import {
 } from './shaders.js';
 
 const MAX_PARTICLES = 6144;
-const MAX_TRAIL_VERTS = 32000;
+const MAX_TRAIL_VERTS = 96000;
 const MAX_RIPPLES = 12;
 
 /** Resting opacity of the spacetime fabric; the shader re-brightens it around mass & ripples */
@@ -43,7 +43,7 @@ export class WebGLEngine {
       antialias: false,
       depth: false,
       stencil: false,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
       powerPreference: 'high-performance',
     });
     if (!gl) {
@@ -95,8 +95,10 @@ export class WebGLEngine {
     this._windA = new Float32Array(4 * 4);
     this._windB = new Float32Array(4 * 4);
 
-    // Trail dynamic mesh buffers (10 floats per vertex)
+    // Trail dynamic mesh buffers (10 floats per vertex) + zero-GC RGB scratch buffers
     this._trailData = new Float32Array(MAX_TRAIL_VERTS * 10);
+    this._c0 = new Float32Array(3);
+    this._c1 = new Float32Array(3);
 
     // GPU particle pool
     this._pActive = new Uint8Array(MAX_PARTICLES);
@@ -382,7 +384,7 @@ export class WebGLEngine {
   }
 
   updateParticles(dt, audioMetrics = null, flowEnergy = 0) {
-    this.aberration = Math.max(0, this.aberration - dt * 0.022);
+    this.aberration = Math.max(0, this.aberration - dt * 0.042);
     this.shake = Math.max(0, this.shake - dt * 19.0);
     this.warpAmount = Math.max(0, this.warpAmount - dt * 2.5);
 
@@ -432,9 +434,11 @@ export class WebGLEngine {
     }
   }
 
-  /** Build ribbon triangles into `_trailData` for a polyline of points */
-  _appendRibbon(points, baseHalfWidth, colorFn, maxVerts, offset) {
+  /** Build ribbon triangles into `_trailData` for a polyline of points (zero heap allocations) */
+  _appendRibbon(points, baseHalfWidth, writeColor, maxVerts, offset) {
     const out = this._trailData;
+    const c0 = this._c0;
+    const c1 = this._c1;
     let v = offset;
     const n = points.length;
     if (n < 2) return v;
@@ -468,15 +472,15 @@ export class WebGLEngine {
           const a0 = Math.pow(t0, 1.25);
           const a1 = Math.pow(t1, 1.25);
 
-          const c0 = colorFn(p0, t0);
-          const c1 = colorFn(p1, t1);
+          writeColor(p0, t0, c0);
+          writeColor(p1, t1, c1);
 
-          v = this._writeTrailVert(out, v, p0.x, p0.y, nx, ny, hw0, -1, a0, c0);
-          v = this._writeTrailVert(out, v, p0.x, p0.y, nx, ny, hw0,  1, a0, c0);
-          v = this._writeTrailVert(out, v, p1.x, p1.y, nx, ny, hw1, -1, a1, c1);
-          v = this._writeTrailVert(out, v, p0.x, p0.y, nx, ny, hw0,  1, a0, c0);
-          v = this._writeTrailVert(out, v, p1.x, p1.y, nx, ny, hw1,  1, a1, c1);
-          v = this._writeTrailVert(out, v, p1.x, p1.y, nx, ny, hw1, -1, a1, c1);
+          v = this._writeTrailVert(out, v, p0.x, p0.y, nx, ny, hw0, -1, a0, c0[0], c0[1], c0[2]);
+          v = this._writeTrailVert(out, v, p0.x, p0.y, nx, ny, hw0,  1, a0, c0[0], c0[1], c0[2]);
+          v = this._writeTrailVert(out, v, p1.x, p1.y, nx, ny, hw1, -1, a1, c1[0], c1[1], c1[2]);
+          v = this._writeTrailVert(out, v, p0.x, p0.y, nx, ny, hw0,  1, a0, c0[0], c0[1], c0[2]);
+          v = this._writeTrailVert(out, v, p1.x, p1.y, nx, ny, hw1,  1, a1, c1[0], c1[1], c1[2]);
+          v = this._writeTrailVert(out, v, p1.x, p1.y, nx, ny, hw1, -1, a1, c1[0], c1[1], c1[2]);
         }
       }
       runStart = runEnd + 1;
@@ -484,7 +488,7 @@ export class WebGLEngine {
     return v;
   }
 
-  _writeTrailVert(out, vIdx, x, y, nx, ny, hw, side, alpha, col) {
+  _writeTrailVert(out, vIdx, x, y, nx, ny, hw, side, alpha, r, g, b) {
     const o = vIdx * 10;
     out[o] = x;
     out[o + 1] = y;
@@ -493,9 +497,9 @@ export class WebGLEngine {
     out[o + 4] = hw;
     out[o + 5] = side;
     out[o + 6] = alpha;
-    out[o + 7] = col[0];
-    out[o + 8] = col[1];
-    out[o + 9] = col[2];
+    out[o + 7] = r;
+    out[o + 8] = g;
+    out[o + 9] = b;
     return vIdx + 1;
   }
 
@@ -600,46 +604,7 @@ export class WebGLEngine {
 
     let trailVerts = 0;
 
-    // Orbit trails for dynamic bodies
-    for (const b of world.bodies) {
-      if (!b.dynamic || b.trail.length < 2) continue;
-      const pal = SPECTRAL_PALETTES[b.spectral] || SPECTRAL_PALETTES.gold;
-      trailVerts = this._appendRibbon(
-        b.trail,
-        Math.max(4.0, b.radius * 0.28),
-        (_pt, t) => [pal.mid[0] * 0.58 * t, pal.mid[1] * 0.58 * t, pal.mid[2] * 0.58 * t],
-        MAX_TRAIL_VERTS,
-        trailVerts
-      );
-    }
-
-    // Active probe plasma ribbons (vivid psychedelic velocity + antigrav + prism color!)
-    for (const p of world.probes) {
-      if (p.trail.length < 2) continue;
-      const hue = p.hueShift || 0;
-      const fade = p.alive ? 1.0 : 0.42;
-      trailVerts = this._appendRibbon(
-        p.trail,
-        9.8 * (1 + 0.32 * a.flow),
-        (pt) => {
-          const speedNorm = Math.min(1, Math.max(0, ((pt.speed || 220) - 150) / 340));
-          const anti = pt.antigrav || 0;
-          // Rich saturated golden-amber -> electric cyan/violet -> luminous emerald in antigravity
-          let r = 1.15 - speedNorm * 0.72 + hue * 1.15;
-          let g = 0.76 + speedNorm * 0.22 - Math.abs(hue) * 0.30;
-          let b = 0.28 + speedNorm * 0.92 + Math.abs(hue) * 0.65;
-          r = r * (1 - anti * 0.72) + 0.14 * anti;
-          g = g * (1 - anti * 0.12) + 1.12 * anti;
-          b = b * (1 - anti * 0.12) + 0.88 * anti;
-          const boost = (1.18 + 0.55 * a.flow) * fade; // Flow resonance reads as trail glow
-          return [Math.max(0.08, r) * boost, Math.max(0.08, g) * boost, Math.max(0.12, b) * boost];
-        },
-        MAX_TRAIL_VERTS,
-        trailVerts
-      );
-    }
-
-    // Glowing symmetric HDR Phase Mirror crystal beams!
+    // 1. Glowing symmetric HDR Phase Mirror crystal beams FIRST (never dropped on trail overflow!)
     for (const m of (world.mirrors || [])) {
       if (trailVerts + 6 > MAX_TRAIL_VERTS) break;
       const perpX = -Math.sin(m.angle) * m.halfWidth;
@@ -652,15 +617,87 @@ export class WebGLEngine {
       const hw = 5.8 + m.flashTime * 5.2;
       // Required resonant mirrors burn gold -> magenta (hotter once struck); optional ones stay cyan
       const k = m.required ? f * (m.struck ? 1.35 : 1.0) : f;
-      const cA = m.required ? [1.15 * k, 0.72 * k, 0.26 * k] : [0.46 * k, 0.88 * k, 1.15 * k];
-      const cB = m.required ? [1.10 * k, 0.32 * k, 0.86 * k] : [1.05 * k, 0.56 * k, 1.18 * k];
+      const cAr = (m.required ? 1.15 : 0.46) * k;
+      const cAg = (m.required ? 0.72 : 0.88) * k;
+      const cAb = (m.required ? 0.26 : 1.15) * k;
+      const cBr = (m.required ? 1.10 : 1.05) * k;
+      const cBg = (m.required ? 0.32 : 0.56) * k;
+      const cBb = (m.required ? 0.86 : 1.18) * k;
       const out = this._trailData;
-      trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw, -1, 0.92, cA);
-      trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw,  1, 0.92, cA);
-      trailVerts = this._writeTrailVert(out, trailVerts, x1, y1, nx, ny, hw, -1, 0.92, cB);
-      trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw,  1, 0.92, cA);
-      trailVerts = this._writeTrailVert(out, trailVerts, x1, y1, nx, ny, hw,  1, 0.92, cB);
-      trailVerts = this._writeTrailVert(out, trailVerts, x1, y1, nx, ny, hw, -1, 0.92, cB);
+      trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw, -1, 0.92, cAr, cAg, cAb);
+      trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw,  1, 0.92, cAr, cAg, cAb);
+      trailVerts = this._writeTrailVert(out, trailVerts, x1, y1, nx, ny, hw, -1, 0.92, cBr, cBg, cBb);
+      trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw,  1, 0.92, cAr, cAg, cAb);
+      trailVerts = this._writeTrailVert(out, trailVerts, x1, y1, nx, ny, hw,  1, 0.92, cBr, cBg, cBb);
+      trailVerts = this._writeTrailVert(out, trailVerts, x1, y1, nx, ny, hw, -1, 0.92, cBr, cBg, cBb);
+    }
+
+    // 2. Orbit trails for dynamic bodies
+    for (const b of world.bodies) {
+      if (!b.dynamic || b.trail.length < 2) continue;
+      const pal = SPECTRAL_PALETTES[b.spectral] || SPECTRAL_PALETTES.gold;
+      const mr = pal.mid[0] * 0.54;
+      const mg = pal.mid[1] * 0.54;
+      const mb = pal.mid[2] * 0.54;
+      trailVerts = this._appendRibbon(
+        b.trail,
+        Math.max(3.8, b.radius * 0.25),
+        (_pt, t, outCol) => {
+          outCol[0] = mr * t;
+          outCol[1] = mg * t;
+          outCol[2] = mb * t;
+        },
+        MAX_TRAIL_VERTS,
+        trailVerts
+      );
+    }
+
+    // 3. Active probe plasma ribbons (soft-capped in multi-stream Sandbox so singularities stay crystal-clear)
+    const isStreamMode = world.mode === 'sandbox' || Boolean(world.continuousFlow);
+    let visibleProbes = 0;
+    for (let i = 0; i < world.probes.length; i++) {
+      const pr = world.probes[i];
+      if (pr.trail.length < 2) continue;
+      if (!pr.alive && isStreamMode && (pr.deadTime || 0) >= 0.85) continue;
+      visibleProbes++;
+    }
+    const crowdScale = isStreamMode
+      ? Math.max(0.42, 1.0 / (1.0 + 0.11 * Math.max(0, visibleProbes - 2)))
+      : 1.0;
+    const widthScale = isStreamMode
+      ? Math.max(0.66, 1.0 / (1.0 + 0.04 * Math.max(0, visibleProbes - 2)))
+      : 1.0;
+
+    for (const p of world.probes) {
+      if (p.trail.length < 2) continue;
+      const deadFade = p.alive
+        ? 1.0
+        : (isStreamMode ? Math.max(0, 0.38 * (1.0 - (p.deadTime || 0) / 0.85)) : 0.42);
+      if (deadFade <= 0.01) continue;
+
+      const hue = p.hueShift || 0;
+      const absHue = Math.abs(hue);
+      const boost = (1.16 + 0.48 * a.flow) * deadFade * crowdScale;
+      trailVerts = this._appendRibbon(
+        p.trail,
+        9.6 * (1 + 0.28 * a.flow) * widthScale,
+        (pt, _t, outCol) => {
+          const speedNorm = Math.min(1, Math.max(0, ((pt.speed || 220) - 150) / 340));
+          const anti = pt.antigrav || 0;
+          // Rich saturated golden-amber -> electric cyan/violet -> luminous emerald in antigravity
+          let r = 1.15 - speedNorm * 0.72 + hue * 1.15;
+          let g = 0.76 + speedNorm * 0.22 - absHue * 0.30;
+          let b = 0.28 + speedNorm * 0.92 + absHue * 0.65;
+          r = r * (1 - anti * 0.72) + 0.14 * anti;
+          g = g * (1 - anti * 0.12) + 1.12 * anti;
+          b = b * (1 - anti * 0.12) + 0.88 * anti;
+          outCol[0] = Math.max(0.08, r) * boost;
+          outCol[1] = Math.max(0.08, g) * boost;
+          outCol[2] = Math.max(0.12, b) * boost;
+        },
+        MAX_TRAIL_VERTS,
+        trailVerts
+      );
     }
 
     if (trailVerts > 0) {
@@ -880,9 +917,9 @@ export class WebGLEngine {
     gl.bindTexture(gl.TEXTURE_2D, bC.tex);
     gl.uniform1i(this.uComposite.uBloom2, 2);
 
-    const liveBloom = this.bloomStrength * (1.0 + a.bass * 0.18 + a.flow * 0.16);
+    const liveBloom = this.bloomStrength * (1.0 + a.bass * 0.18 + a.flow * 0.14);
     gl.uniform1f(this.uComposite.uBloomStrength, liveBloom);
-    gl.uniform1f(this.uComposite.uAberration, this.aberration + a.flow * 0.0012 * this.psychedelia);
+    gl.uniform1f(this.uComposite.uAberration, this.aberration);
     gl.uniform1f(this.uComposite.uWarp, this.warpAmount);
     gl.uniform1f(this.uComposite.uTime, time);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

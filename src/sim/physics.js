@@ -192,6 +192,10 @@ export function createWorldFromConfig(config) {
     flowCombo: 0,
     maxFlowCombo: 0,
     flowEnergy: 0,
+    lastFlowEventTime: null,
+    closestApproach: null,
+    nearMissMarker: null,
+    _closestByBeacon: Object.create(null),
     time: 0,
     simTime: 0,
     shotsFired: 0,
@@ -260,16 +264,51 @@ export function resetFlight(world, preserveGhost = true) {
   world.flowCombo = 0;
   world.maxFlowCombo = 0;
   world.flowEnergy = 0;
+  world.lastFlowEventTime = null;
+  world.closestApproach = null;
+  world._closestByBeacon = Object.create(null);
+  if (!preserveGhost) {
+    world.nearMissMarker = null;
+  }
   world.simTime = 0;
   world.status = 'ready';
   world.failReason = '';
   world.winTime = 0;
 }
 
-/** Register a harmonic flow event (increments combo & links constellation geometry) */
+/** Recompute the closest missed approach across all currently unlit beacons */
+function refreshClosestApproach(world) {
+  const map = world._closestByBeacon;
+  if (!map) {
+    world.closestApproach = null;
+    return null;
+  }
+  let best = null;
+  for (let i = 0; i < world.beacons.length; i++) {
+    const bc = world.beacons[i];
+    if (bc.ignited) continue;
+    const entry = map[bc.id];
+    if (entry && (!best || entry.minDist < best.minDist)) {
+      best = entry;
+    }
+  }
+  world.closestApproach = best;
+  return best;
+}
+
+/** Register a harmonic flow event (decays stale >1.8s chains, increments combo & links geometry) */
 function recordFlowEvent(world, x, y, color, weight = 1, isPrediction = false) {
   if (isPrediction) return 0;
+  if (
+    world.flowCombo > 0 &&
+    world.lastFlowEventTime !== null &&
+    world.time - world.lastFlowEventTime > PHYSICS.FLOW_COMBO_WINDOW
+  ) {
+    world.flowCombo = 0;
+    world.lastAnchor = null;
+  }
   world.flowCombo += 1;
+  world.lastFlowEventTime = world.time;
   if (world.flowCombo > world.maxFlowCombo) world.maxFlowCombo = world.flowCombo;
   world.flowEnergy = Math.min(1.0, world.flowEnergy + 0.16 * weight);
   if (world.lastAnchor) {
@@ -291,7 +330,7 @@ function recordFlowEvent(world, x, y, color, weight = 1, isPrediction = false) {
 }
 
 /** Spawn a light-probe from an emitter */
-export function launchFromEmitter(world, emitter, events = null) {
+export function launchFromEmitter(world, emitter, events = null, countShot = true) {
   if (world.probes.length >= PHYSICS.MAX_PROBES) return null;
   const cos = Math.cos(emitter.angle);
   const sin = Math.sin(emitter.angle);
@@ -309,6 +348,7 @@ export function launchFromEmitter(world, emitter, events = null) {
     vy,
     age: 0,
     alive: true,
+    deadTime: 0,
     splitDepth: 0,
     hueShift: 0,
     wormholeCooldown: 0,
@@ -322,7 +362,9 @@ export function launchFromEmitter(world, emitter, events = null) {
   };
 
   world.probes.push(probe);
-  world.shotsFired += 1;
+  if (countShot) {
+    world.shotsFired += 1;
+  }
   world.lastAnchor = { x: emitter.x, y: emitter.y };
   if (world.status === 'ready' || world.status === 'failed') {
     world.status = 'flying';
@@ -479,11 +521,19 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
   const isPrediction = options?.isPrediction ?? false;
   world.time += dt;
 
-  // Gentle flow energy decay when idle (stays rich while probes fly!)
+  // Gentle flow energy decay when idle + decaying flow chain window (> 1.8 s resets combo!)
   if (!isPrediction) {
     const activeProbes = world.probes.some(p => p.alive);
     const decay = activeProbes ? 0.032 : 0.14;
     world.flowEnergy = Math.max(0, world.flowEnergy - dt * decay);
+    if (
+      world.flowCombo > 0 &&
+      world.lastFlowEventTime !== null &&
+      world.time - world.lastFlowEventTime > PHYSICS.FLOW_COMBO_WINDOW
+    ) {
+      world.flowCombo = 0;
+      world.lastAnchor = null;
+    }
     for (let i = 0; i < world.constellationLinks.length; i++) {
       world.constellationLinks[i].age += dt;
     }
@@ -535,7 +585,10 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
 
   for (let pIdx = 0; pIdx < world.probes.length; pIdx++) {
     const p = world.probes[pIdx];
-    if (!p.alive) continue;
+    if (!p.alive) {
+      if (!isPrediction) p.deadTime = (p.deadTime || 0) + dt;
+      continue;
+    }
 
     p.age += dt;
     if (p.age > PHYSICS.MAX_PROBE_LIFETIME + 1e-6) {
@@ -804,6 +857,7 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
                   vy,
                   age: p.age,
                   alive: true,
+                  deadTime: 0,
                   splitDepth: p.splitDepth,
                   hueShift: k === 1 ? 0.28 : 0.0,
                   wormholeCooldown: p.wormholeCooldown,
@@ -830,19 +884,41 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
         }
       }
 
-      // 6. Check Solstice Beacons (Targets)
+      // 6. Check Solstice Beacons (Targets) & track closest approach to unlit beacons
       for (let i = 0; i < world.beacons.length; i++) {
         const beacon = world.beacons[i];
         const dx = p.x - beacon.x;
         const dy = p.y - beacon.y;
-        if (dx * dx + dy * dy <= (beacon.radius + 6) * (beacon.radius + 6)) {
+        const dist2 = dx * dx + dy * dy;
+        const captureR = beacon.radius + 6;
+        if (dist2 <= captureR * captureR) {
           if (!beacon.ignited) {
             beacon.ignited = true;
             beacon.igniteTime = world.time;
+            if (!isPrediction && world._closestByBeacon) {
+              delete world._closestByBeacon[beacon.id];
+            }
             const combo = recordFlowEvent(world, beacon.x, beacon.y, '#ffe394', 1.8, isPrediction);
             if (events) {
               events.push({ type: 'beacon_ignite', beacon, x: beacon.x, y: beacon.y, speed, combo });
             }
+          }
+        } else if (!isPrediction && !beacon.ignited) {
+          const centerDist = Math.sqrt(dist2);
+          const missDist = Math.max(0, centerDist - captureR);
+          if (!world._closestByBeacon) world._closestByBeacon = Object.create(null);
+          const prev = world._closestByBeacon[beacon.id];
+          if (!prev || missDist < prev.minDist) {
+            world._closestByBeacon[beacon.id] = {
+              minDist: missDist,
+              centerDist,
+              x: p.x,
+              y: p.y,
+              beaconId: beacon.id,
+              beaconX: beacon.x,
+              beaconY: beacon.y,
+              beaconRadius: beacon.radius,
+            };
           }
         }
       }
@@ -871,6 +947,10 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
     world.probes.push(child);
   }
 
+  if (!isPrediction && world.beacons.length > 0) {
+    refreshClosestApproach(world);
+  }
+
   // Evaluate campaign / drift victory or end-of-flight
   if ((world.mode === 'campaign' || world.mode === 'drift') && world.status === 'flying') {
     const allBeaconsLit = world.beacons.length > 0 && world.beacons.every(b => b.ignited);
@@ -880,12 +960,18 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
     if (allBeaconsLit && allRequiredGates && allRequiredMirrors) {
       world.status = 'won';
       world.winTime = world.time;
+      world.nearMissMarker = null;
       if (!isPrediction) world.flowEnergy = 1.0;
       if (events) {
         events.push({ type: 'sector_complete', world });
       }
     } else if (!world.continuousFlow && world.probes.length > 0 && world.probes.every(p => !p.alive)) {
       world.status = 'failed';
+      const bestMiss = !isPrediction ? refreshClosestApproach(world) : null;
+      world.nearMissMarker =
+        bestMiss && bestMiss.minDist <= PHYSICS.NEAR_MISS_MAX_DIST
+          ? { ...bestMiss }
+          : null;
       if (allBeaconsLit && !allRequiredGates) {
         world.failReason = 'Ignited beacon, but missed a required Harmonic Gate.';
       } else if (allBeaconsLit && !allRequiredMirrors) {
@@ -894,14 +980,18 @@ export function stepWorld(world, dt = PHYSICS.DT, events = null, options = null)
         world.failReason = 'Signal lost before igniting all Solstice Beacons.';
       }
       if (events) {
-        events.push({ type: 'flight_ended', reason: world.failReason });
+        events.push({
+          type: 'flight_ended',
+          reason: world.failReason,
+          closestApproach: bestMiss,
+        });
       }
     }
   }
 
-  // Prune old dead probes in sandbox / continuous flow
-  if ((world.mode === 'sandbox' || world.continuousFlow) && world.probes.length > 26) {
-    world.probes = world.probes.filter(p => p.alive || p.age < PHYSICS.MAX_PROBE_LIFETIME + 2);
+  // Prune faded dead probes promptly in sandbox / continuous flow so dead ribbons never pile up into haze
+  if ((world.mode === 'sandbox' || world.continuousFlow) && world.probes.length > 0) {
+    world.probes = world.probes.filter(p => p.alive || (p.deadTime || 0) < 0.9);
   }
 }
 
