@@ -991,7 +991,7 @@ export const SANDBOX_PRESETS = [
     code: 'ORRERY-08',
     title: 'Blank Cosmos',
     subtitle: 'Custom System & Puzzle Studio',
-    hint: 'Select tools below to spawn stars, black holes, pulsars, antigravity, mirrors, wormholes, prisms & beacons. Export via Share!',
+    hint: 'Pick a tool from the left rail to spawn stars, black holes, pulsars, antigravity, mirrors, wormholes, prisms & beacons. Export via Share!',
     mode: 'sandbox',
     ambientScale: 'solstice',
     viewRadius: 620,

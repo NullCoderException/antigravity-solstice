@@ -167,3 +167,38 @@ export function solveAimFromWorldPoint(emitter, wx, wy, zoom) {
     speed: minS + norm * (maxS - minS),
   };
 }
+
+/** Mass-ring knob geometry shared by OverlayRenderer & InputController */
+export const MASS_RING = {
+  START: -Math.PI * 0.5,
+  SWEEP: Math.PI * 1.7,
+  /** Radial pull (px) that spans the full mass range */
+  RADIAL_SPAN_PX: 150,
+};
+
+/** Tunable |mass| range of a body. Sandbox bodies may exceed their campaign limits. */
+export function getMassBounds(body, isSandbox = false) {
+  const m = Math.abs(body.mass);
+  if (isSandbox) return { lo: m < 0.4 ? 0.02 : 0.4, hi: Math.max(8.5, m) };
+  const a = Math.abs(body.minMass ?? 0.4);
+  const b = Math.abs(body.maxMass ?? 4.8);
+  return { lo: Math.min(a, b), hi: Math.max(a, b) };
+}
+
+export function hasMassRing(body) {
+  return Boolean(body.movable) && body.mass !== 0 &&
+    (body.type === BODY_TYPES.WELL || body.type === BODY_TYPES.REPULSOR);
+}
+
+export function getMassRingRadiusPx(body, zoom) {
+  return Math.max(body.radius * zoom + 10, 26) + 6;
+}
+
+/** Knob offset (px) from the body centre, plus its angle and the normalized mass */
+export function getMassKnob(body, zoom, isSandbox) {
+  const { lo, hi } = getMassBounds(body, isSandbox);
+  const norm = Math.max(0, Math.min(1, (Math.abs(body.mass) - lo) / Math.max(1e-6, hi - lo)));
+  const angle = MASS_RING.START + norm * MASS_RING.SWEEP;
+  const r = getMassRingRadiusPx(body, zoom);
+  return { dx: Math.cos(angle) * r, dy: Math.sin(angle) * r, angle, norm, r };
+}

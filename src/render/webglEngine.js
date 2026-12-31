@@ -32,6 +32,9 @@ const MAX_PARTICLES = 6144;
 const MAX_TRAIL_VERTS = 32000;
 const MAX_RIPPLES = 12;
 
+/** Resting opacity of the spacetime fabric; the shader re-brightens it around mass & ripples */
+export const AMBIENT_GRID = { grid: 0.36, contour: 0.42 };
+
 export class WebGLEngine {
   constructor(canvas) {
     this.canvas = canvas;
@@ -57,8 +60,8 @@ export class WebGLEngine {
     this._cssHeight = 1;
 
     // Visual toggles & psychedelic FX state
-    this.gridOpacity = 0.85;
-    this.contourOpacity = 0.78;
+    this.gridOpacity = AMBIENT_GRID.grid;
+    this.contourOpacity = AMBIENT_GRID.contour;
     this.bloomStrength = 0.88;
     this.psychedelia = 1.05; // 0.45 calm -> 1.05 cosmic -> 1.55 hypernova
     this.aberration = 0.0;
@@ -617,7 +620,7 @@ export class WebGLEngine {
       const fade = p.alive ? 1.0 : 0.42;
       trailVerts = this._appendRibbon(
         p.trail,
-        9.8,
+        9.8 * (1 + 0.32 * a.flow),
         (pt) => {
           const speedNorm = Math.min(1, Math.max(0, ((pt.speed || 220) - 150) / 340));
           const anti = pt.antigrav || 0;
@@ -628,7 +631,7 @@ export class WebGLEngine {
           r = r * (1 - anti * 0.72) + 0.14 * anti;
           g = g * (1 - anti * 0.12) + 1.12 * anti;
           b = b * (1 - anti * 0.12) + 0.88 * anti;
-          const boost = (1.18 + 0.28 * a.flow) * fade;
+          const boost = (1.18 + 0.55 * a.flow) * fade; // Flow resonance reads as trail glow
           return [Math.max(0.08, r) * boost, Math.max(0.08, g) * boost, Math.max(0.12, b) * boost];
         },
         MAX_TRAIL_VERTS,
@@ -647,8 +650,10 @@ export class WebGLEngine {
       const x1 = m.x + perpX, y1 = m.y + perpY;
       const f = 0.85 + m.flashTime * 1.8;
       const hw = 5.8 + m.flashTime * 5.2;
-      const cA = [0.46 * f, 0.88 * f, 1.15 * f];
-      const cB = [1.05 * f, 0.56 * f, 1.18 * f];
+      // Required resonant mirrors burn gold -> magenta (hotter once struck); optional ones stay cyan
+      const k = m.required ? f * (m.struck ? 1.35 : 1.0) : f;
+      const cA = m.required ? [1.15 * k, 0.72 * k, 0.26 * k] : [0.46 * k, 0.88 * k, 1.15 * k];
+      const cB = m.required ? [1.10 * k, 0.32 * k, 0.86 * k] : [1.05 * k, 0.56 * k, 1.18 * k];
       const out = this._trailData;
       trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw, -1, 0.92, cA);
       trailVerts = this._writeTrailVert(out, trailVerts, x0, y0, nx, ny, hw,  1, 0.92, cA);
@@ -746,9 +751,10 @@ export class WebGLEngine {
     }
 
     // Additive Beacons, Motes, Emitters & Probes
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     for (let i = 0; i < world.beacons.length; i++) {
       const bc = world.beacons[i];
+      // Dormant sockets blend normally so their dark open centre can occlude the sky
+      gl.blendFunc(gl.SRC_ALPHA, bc.ignited ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
       const quadR = bc.radius * (bc.ignited ? 4.8 : 3.0);
       gl.uniform2f(this.uBody.uCenter, bc.x, bc.y);
       gl.uniform1f(this.uBody.uQuadRadius, quadR);
@@ -761,6 +767,7 @@ export class WebGLEngine {
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     for (let i = 0; i < world.motes.length; i++) {
       const m = world.motes[i];
       if (m.collected) continue;
@@ -770,12 +777,13 @@ export class WebGLEngine {
       gl.uniform1i(this.uBody.uKind, 9);
       gl.uniform1f(this.uBody.uBodyRadiusRatio, m.radius / quadR);
       gl.uniform3f(this.uBody.uColorCore, 1.0, 0.98, 0.92);
-      gl.uniform3f(this.uBody.uColorMid, 0.42, 0.96, 1.0);
-      gl.uniform3f(this.uBody.uColorGlow, 0.22, 0.65, 1.0);
+      gl.uniform3f(this.uBody.uColorMid, 1.0, 0.78, 0.36);
+      gl.uniform3f(this.uBody.uColorGlow, 1.0, 0.60, 0.20);
       gl.uniform4f(this.uBody.uParams, 0, 0, m.phase, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     for (let i = 0; i < world.emitters.length; i++) {
       const em = world.emitters[i];
       const quadR = 48;
@@ -792,15 +800,15 @@ export class WebGLEngine {
 
     for (const p of world.probes) {
       if (!p.alive) continue;
-      const quadR = 36;
+      const quadR = 46;
       gl.uniform2f(this.uBody.uCenter, p.x, p.y);
       gl.uniform1f(this.uBody.uQuadRadius, quadR);
-      gl.uniform1i(this.uBody.uKind, 9);
-      gl.uniform1f(this.uBody.uBodyRadiusRatio, 11 / quadR);
+      gl.uniform1i(this.uBody.uKind, 12);
+      gl.uniform1f(this.uBody.uBodyRadiusRatio, 10 / quadR);
       gl.uniform3f(this.uBody.uColorCore, 1.0, 1.0, 1.0);
       gl.uniform3f(this.uBody.uColorMid, 1.0, 0.86, 0.48);
       gl.uniform3f(this.uBody.uColorGlow, 0.38, 0.92, 1.0);
-      gl.uniform4f(this.uBody.uParams, 0, 0, p.id * 0.7, 0);
+      gl.uniform4f(this.uBody.uParams, 0, 0, p.id * 0.7, Math.atan2(p.vy, p.vx));
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
 
@@ -848,7 +856,7 @@ export class WebGLEngine {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this._fbos.scene.tex);
     gl.uniform1i(this.uBright.uScene, 0);
-    gl.uniform1f(this.uBright.uThreshold, 0.56);
+    gl.uniform1f(this.uBright.uThreshold, 0.76);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     gl.useProgram(this.progBlur);
