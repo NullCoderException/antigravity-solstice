@@ -20,7 +20,7 @@ import {
 } from './sim/physics.js';
 import { CAMPAIGN_LEVELS, SANDBOX_PRESETS, decodeLevelCode } from './sim/levels.js';
 import { generateDriftSector } from './sim/driftGenerator.js';
-import { WebGLEngine } from './render/webglEngine.js';
+import { WebGLEngine, AMBIENT_GRID } from './render/webglEngine.js';
 import { OverlayRenderer } from './render/overlayCanvas.js';
 import { CelestiaAudio } from './audio/celestiaAudio.js';
 import { InputController, canDeleteWorldEntity } from './ui/inputController.js';
@@ -51,6 +51,8 @@ class SolsticeApp {
       psychedelia: 1.05,
       quality: 'ultra',
       flowPulse: true,
+      stargazer: false, // short-preview challenge
+      unlockAll: false, // persisted only; no sector gating exists yet
       reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || false,
     });
     this.driftState = this._loadDriftState();
@@ -75,6 +77,9 @@ class SolsticeApp {
       dragInvalidPreview: null,
       hidePrediction: false,
       hideAim: false,
+      sheetOpen: false, // Constellation Map & Mode Sheet holds the simulation
+      aimReadoutUntil: 0, // ms timestamp: keep θ / v visible after keyboard aiming
+      stargazer: false,
     };
 
     this._undoStack = [];
@@ -207,7 +212,7 @@ class SolsticeApp {
     const radius = this.world?.viewRadius || 620;
     const zoomX = (w * 0.46) / radius;
     const zoomY = (h * 0.44) / (radius * 0.62);
-    const targetZoom = Math.max(0.45, Math.min(1.35, Math.min(zoomX, zoomY)));
+    const targetZoom = Math.max(0.26, Math.min(1.35, Math.min(zoomX, zoomY)));
     this.cameraTarget.x = 0;
     this.cameraTarget.y = 0;
     this.cameraTarget.zoom = targetZoom;
@@ -257,12 +262,23 @@ class SolsticeApp {
     this._undoStack.push(this._captureSnapshot());
     if (this._undoStack.length > 40) this._undoStack.shift();
     this._redoStack.length = 0;
+    this._lastUndoTag = null;
+    this.hud.syncUndo();
+  }
+
+  /** One undo step per continuous gesture (slider drag, wheel burst, held arrow key) */
+  pushCoalescedUndo(tag) {
+    const now = performance.now();
+    if (this._lastUndoTag !== tag || now - this._lastUndoAt > 700) this.pushUndoSnapshot();
+    this._lastUndoTag = tag;
+    this._lastUndoAt = now;
   }
 
   undo() {
     if (this._undoStack.length === 0) return;
     this._redoStack.push(this._captureSnapshot());
     const prev = this._undoStack.pop();
+    this._lastUndoTag = null;
     this._restoreSnapshot(prev);
     this.audio.playUiTick(460);
     this.hud.showToast('Undo', 900);
@@ -296,6 +312,14 @@ class SolsticeApp {
     }, 500);
   }
 
+  /** Run `fn` after `ms`, waiting for the Map & Mode Sheet to close if the player opened it */
+  _afterSheet(fn, ms) {
+    setTimeout(() => {
+      if (this.uiState.sheetOpen) this._afterSheet(fn, 200);
+      else fn();
+    }, ms);
+  }
+
   _freshDriftSeed() {
     return ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
   }
@@ -321,6 +345,7 @@ class SolsticeApp {
     this._predictionDirty = true;
     this.hud.closeModals();
     this.hud.syncAll();
+    this.hud.onWorldLoaded();
   }
 
   loadCampaignLevel(index, withWarp = false) {
@@ -446,6 +471,7 @@ class SolsticeApp {
   triggerLaunch() {
     this._cancelAutoRewind();
     this.audio.unlock();
+    this.hud.hideHint(); // coach-marks bow out at launch
     const w = this.world;
     if (w.mode === 'campaign' || w.mode === 'drift') {
       if (w.status === 'flying' || w.status === 'failed' || w.status === 'won') {
@@ -519,8 +545,9 @@ class SolsticeApp {
   }
 
   toggleGrid() {
-    this.webgl.gridOpacity = this.webgl.gridOpacity > 0.1 ? 0.0 : 0.85;
-    this.webgl.contourOpacity = this.webgl.gridOpacity > 0.1 ? 0.78 : 0.0;
+    const show = this.webgl.gridOpacity <= 0.1;
+    this.webgl.gridOpacity = show ? AMBIENT_GRID.grid : 0.0;
+    this.webgl.contourOpacity = show ? AMBIENT_GRID.contour : 0.0;
     this.hud.syncAll();
   }
 
@@ -751,7 +778,7 @@ class SolsticeApp {
               this.progress[w.id] = { stars: Math.max(stars, prev), rank: bestRank };
               this._saveJSON(STORAGE_KEYS.PROGRESS, this.progress);
             }
-            setTimeout(() => {
+            this._afterSheet(() => {
               if (this.world === w && w.status === 'won') {
                 this.hud.showVictory(w, stars, rank);
               }
@@ -769,7 +796,7 @@ class SolsticeApp {
               this._saveJSON(STORAGE_KEYS.DRIFT, this.driftState);
               this.hud.showToast(`✦ Constellation #${completedStreak} Awakened · Rank ${rank} · Gliding deeper...`, 2000);
             }
-            setTimeout(() => {
+            this._afterSheet(() => {
               if (this.world === w && w.status === 'won') {
                 this.startCosmicDrift(null, true);
               }
@@ -803,7 +830,7 @@ class SolsticeApp {
     this._juiceTimeScale += (1.0 - this._juiceTimeScale) * Math.min(1, rawDt * 6.5);
 
     // Fixed-timestep physics integration
-    if (!this.paused) {
+    if (!this.paused && !this.uiState.sheetOpen) {
       const scaledDt = rawDt * this.timeScale * this._juiceTimeScale;
       this._accumulator += scaledDt;
       let steps = 0;
@@ -861,10 +888,12 @@ class SolsticeApp {
         : this.world.emitters.some(e => e.streamInterval === 0));
 
     this.uiState.hidePrediction = !shouldShowPred;
+    this.uiState.stargazer = Boolean(this.settings.stargazer);
     this.uiState.hideAim = this.uiState.titleOpen || (this.world.mode !== 'sandbox' && this.world.status === 'flying' && !this.world.continuousFlow);
 
     if (shouldShowPred && (this._predictionDirty || this.world.liveOrbit || this.world.mode === 'sandbox' || this.world.continuousFlow)) {
-      this._prediction = predictTrajectory(this.world);
+      // `track` keeps the lead probe's full path (its on-screen trail drops the oldest samples)
+      this._prediction = predictTrajectory(this.world, PHYSICS.PREDICT_STEPS, { track: true });
       this._predictionDirty = false;
     }
 

@@ -4,12 +4,43 @@
  * Draws razor-sharp aerospace & sacred-geometry instrumentation over the WebGL2 canvas:
  *  - Persistent Constellation Memory arcs connecting ignited beacons, gates & motes
  *  - Luminous Phase Mirrors with crystalline bevels, normal indicators & flash caustics
- *  - Live predictive trajectory curves with reflection glints, ghost trails & lock reticles
+ *  - Tapered predictive trajectory (bright launch, whispered finish) & Stargazer short preview
+ *  - Launch affordances: photon-sphere band, pulsar envelope, orbital preview loops
  *  - Harmonic Gates with resonant vibrating strings and musical degree markers
  *  - Wormhole quantum tethers, aim protractors, movable node mass rings & shockwave rings
  */
 
-import { BODY_TYPES, WORMHOLE_COLORS, getAimHandleScreenPos } from '../sim/constants.js';
+import {
+  BODY_TYPES,
+  PHYSICS,
+  WORMHOLE_COLORS,
+  getAimHandleScreenPos,
+  getMassKnob,
+  getMassRingRadiusPx,
+  hasMassRing,
+} from '../sim/constants.js';
+import { stepDynamicBodies } from '../sim/physics.js';
+
+const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+
+/** Trajectory preview: full brightness for the first half of the 8 s arc, then a taper to a whisper */
+const PREVIEW = {
+  FULL_UNTIL: 0.5,
+  TAIL_ALPHA: 0.22,
+  CHUNK: 12, // samples per constant-alpha stroke
+  STARGAZER_LEN: 600,
+  STARGAZER_FADE: 150,
+};
+/** Matches the photon-skim band in physics.js */
+const PHOTON_SPHERE_RATIO = 2.55;
+
+const smooth01 = (t) => {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+};
+
+const previewAlpha = (age) =>
+  1 - (1 - PREVIEW.TAIL_ALPHA) * smooth01((age / PHYSICS.MAX_PROBE_LIFETIME - PREVIEW.FULL_UNTIL) / (1 - PREVIEW.FULL_UNTIL));
 
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
 
@@ -25,6 +56,7 @@ export class OverlayRenderer {
     this.callouts = [];
     this.showLabels = true;
     this.showPrediction = true;
+    this._orbitCache = { key: '', paths: [] };
 
     this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
   }
@@ -95,7 +127,17 @@ export class OverlayRenderer {
     }
 
     // 4. Harmonic Gates (twin pylons + luminous chord string)
-    this._drawHarmonicGates(ctx, world, camera, w2s, prediction, time);
+    this._drawHarmonicGates(ctx, world, w2s, uiState, time);
+
+    // 4b. Launch affordances: hollow beacon sockets, photon bands, pulsar envelopes, orbit loops
+    if (!uiState.titleOpen && !uiState.cinemaMode) {
+      this._drawBeaconSockets(ctx, world, camera, w2s, time);
+      this._drawPhotonSpheres(ctx, world, camera, w2s, uiState, time);
+      if (world.status === 'ready' && world.mode !== 'sandbox') {
+        this._drawPulsarEnvelopes(ctx, world, camera, w2s, time);
+        this._drawOrbitPreviews(ctx, world, camera, w2s, time);
+      }
+    }
 
     // 5. Previous Shot Ghost Trail
     if (world.ghostTrails && world.ghostTrails.length > 0 && world.mode !== 'sandbox' && !uiState.cinemaMode) {
@@ -104,25 +146,20 @@ export class OverlayRenderer {
 
     // 6. Real-time Predictive Trajectory
     if (this.showPrediction && prediction && prediction.paths.length > 0 && !uiState.hidePrediction && !uiState.cinemaMode) {
-      this._drawPrediction(ctx, prediction, w2s, time);
+      this._drawPrediction(ctx, world, prediction, w2s, uiState.stargazer);
     }
 
-    // 7. Target Lock-on Reticles
-    if (this.showPrediction && prediction && !uiState.hidePrediction && !uiState.cinemaMode) {
-      this._drawLockReticles(ctx, world, camera, w2s, prediction, time);
-    }
-
-    // 8. Interactive Movable Body Rings, Mass Handles & Labels
-    if (!uiState.cinemaMode) {
+    // 7. Interactive Movable Body Rings, Mass Handles & Labels
+    if (!uiState.titleOpen && !uiState.cinemaMode) {
       this._drawBodyInstrumentation(ctx, world, camera, w2s, uiState, time);
     }
 
-    // 9. Emitter Aim Vector & Tactile Slingshot Handle
+    // 8. Emitter Aim Vector & Tactile Slingshot Handle
     if (!uiState.hideAim && !uiState.cinemaMode) {
       this._drawEmitterControls(ctx, world, camera, w2s, uiState, time);
     }
 
-    // 10. Sandbox / Inventory Placement Preview & Forbidden Drag Zone Feedback
+    // 9. Sandbox / Inventory Placement Preview & Forbidden Drag Zone Feedback
     if (uiState.placementPreview && !uiState.cinemaMode) {
       this._drawPlacementPreview(ctx, uiState.placementPreview, camera, w2s);
     }
@@ -130,13 +167,8 @@ export class OverlayRenderer {
       this._drawPlacementPreview(ctx, uiState.dragInvalidPreview, camera, w2s);
     }
 
-    // 11. Expanding Shockwave Rings & Floating Telemetry Callouts
+    // 10. Expanding Shockwave Rings & Floating Telemetry Callouts
     this._drawEffects(ctx, camera, w2s, uiState.cinemaMode);
-
-    // 12. Subtle Scale Bar in bottom-left corner
-    if (!uiState.titleOpen && !uiState.cinemaMode) {
-      this._drawScaleBar(ctx, camera);
-    }
 
     ctx.restore();
   }
@@ -179,11 +211,14 @@ export class OverlayRenderer {
       const flash = m.flashTime || 0;
 
       ctx.save();
+      if (m.required) this._drawResonantTrim(ctx, m, a, b, mid, time);
+
       // Iridescent reflective surface bar
       const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-      grad.addColorStop(0, '#72e8ff');
-      grad.addColorStop(0.5, flash > 0.05 ? '#ffffff' : '#f7b2ff');
-      grad.addColorStop(1, '#72e8ff');
+      const edgeCol = m.required ? '#ffd27a' : '#72e8ff';
+      grad.addColorStop(0, edgeCol);
+      grad.addColorStop(0.5, flash > 0.05 ? '#ffffff' : (m.required ? '#ff7fd6' : '#f7b2ff'));
+      grad.addColorStop(1, edgeCol);
 
       ctx.strokeStyle = grad;
       ctx.lineWidth = (isSelected || isHovered) ? 4.4 : (3.2 + flash * 2.5);
@@ -204,7 +239,7 @@ export class OverlayRenderer {
       // Twin faceted end-cap crystals
       for (const pt of [a, b]) {
         ctx.fillStyle = '#0d1024';
-        ctx.strokeStyle = '#f2a8ff';
+        ctx.strokeStyle = m.required ? '#ffd27a' : '#f2a8ff';
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, 4.8, 0, Math.PI * 2);
@@ -212,9 +247,12 @@ export class OverlayRenderer {
         ctx.stroke();
       }
 
+      if (m.required) this._drawRune(ctx, mid, m.angle, 9, m.struck, '#ffd27a', '#ff7fd6');
+
       // Subtle normal chevron tick showing mirror plane orientation
-      const nx = Math.cos(m.angle) * 11;
-      const ny = Math.sin(m.angle) * 11;
+      const tick = m.required ? 26 : 11;
+      const nx = Math.cos(m.angle) * tick;
+      const ny = Math.sin(m.angle) * tick;
       ctx.strokeStyle = 'rgba(242, 168, 255, 0.65)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
@@ -226,10 +264,64 @@ export class OverlayRenderer {
         ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = '#f2b8ff';
         ctx.textAlign = 'center';
-        ctx.fillText('PHASE MIRROR', mid.x, mid.y - 14);
+        ctx.fillText(m.required ? 'RESONANT MIRROR · REQUIRED' : 'PHASE MIRROR', mid.x, mid.y - 22);
       }
       ctx.restore();
     }
+  }
+
+  /** Twin golden-magenta rails framing a required mirror; they flare once it has been struck */
+  _drawResonantTrim(ctx, m, a, b, mid, time) {
+    const ox = Math.cos(m.angle) * 8;
+    const oy = Math.sin(m.angle) * 8;
+    const breathe = 0.5 + 0.5 * Math.sin(time * 2.2);
+    const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+    grad.addColorStop(0, '#ffd27a');
+    grad.addColorStop(0.5, '#ff7fd6');
+    grad.addColorStop(1, '#ffd27a');
+    ctx.save();
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = m.struck ? 2.4 : 1.4;
+    ctx.globalAlpha = m.struck ? 1 : 0.62 + 0.2 * breathe;
+    ctx.shadowColor = '#ff9ad8';
+    ctx.shadowBlur = m.struck ? 18 : 5;
+    ctx.beginPath();
+    for (const side of [-1, 1]) {
+      ctx.moveTo(a.x + ox * side, a.y + oy * side);
+      ctx.lineTo(b.x + ox * side, b.y + oy * side);
+    }
+    // Close the frame at both ends
+    for (const pt of [a, b]) {
+      ctx.moveTo(pt.x - ox, pt.y - oy);
+      ctx.lineTo(pt.x + ox, pt.y + oy);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Diamond lock rune: hollow while the requirement is open, filled and flaring once it is met */
+  _drawRune(ctx, c, angle, size, active, color, accent) {
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(angle);
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = active ? 16 : 6;
+    ctx.fillStyle = active ? '#fff6dc' : '#0d1024';
+    ctx.strokeStyle = active ? '#ffffff' : color;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(size, 0);
+    ctx.lineTo(0, size);
+    ctx.lineTo(-size, 0);
+    ctx.lineTo(0, -size);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = active ? accent : color;
+    ctx.beginPath();
+    ctx.arc(0, 0, size * (active ? 0.36 : 0.22), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   _drawWormholeTethers(ctx, world, w2s, uiState, time) {
@@ -266,8 +358,8 @@ export class OverlayRenderer {
         ctx.fillStyle = col;
         ctx.globalAlpha = 0.74;
         ctx.textAlign = 'center';
-        ctx.fillText('PORTAL A', p1.x, p1.y + 36);
-        ctx.fillText('PORTAL B', p2.x, p2.y + 36);
+        ctx.fillText(isHovered ? 'PORTAL A' : 'A', p1.x, p1.y + 36);
+        ctx.fillText(isHovered ? 'PORTAL B' : 'B', p2.x, p2.y + 36);
         ctx.restore();
       }
     }
@@ -301,56 +393,235 @@ export class OverlayRenderer {
     }
   }
 
-  _drawHarmonicGates(ctx, world, camera, w2s, prediction, time) {
+  _drawHarmonicGates(ctx, world, w2s, uiState, time) {
     for (const g of world.gates) {
       const perpX = -Math.sin(g.angle) * g.halfWidth;
       const perpY = Math.cos(g.angle) * g.halfWidth;
       const a = w2s(g.x - perpX, g.y - perpY);
       const b = w2s(g.x + perpX, g.y + perpY);
       const mid = w2s(g.x, g.y);
+      const nx = Math.cos(g.angle);
+      const ny = Math.sin(g.angle);
 
-      const triggered = g.triggered;
-      const predictedHit = prediction?.hitGates?.has(g.id);
-      const activeCol = triggered ? '#ffe394' : (predictedHit ? '#62f5d1' : '#73b7ff');
+      const { triggered, required } = g;
+      const activeCol = triggered ? '#ffe394' : (required ? '#9fd4ff' : '#73b7ff');
 
       ctx.save();
-      const vib = triggered ? Math.exp(-(time - g.triggerTime) * 3.5) * 10 : 0;
+      // Both clocks are world time: the string rings from the moment it was crossed
+      const vib = triggered ? Math.exp(-Math.max(0, world.time - g.triggerTime) * 3.5) * 10 : 0;
       ctx.strokeStyle = activeCol;
-      ctx.lineWidth = triggered ? 2.8 : 1.6;
-      ctx.globalAlpha = triggered ? 0.94 : (predictedHit ? 0.76 : 0.46);
+      ctx.lineWidth = triggered ? 2.8 : (required ? 2.0 : 1.3);
+      ctx.globalAlpha = triggered ? 0.94 : (required ? 0.72 : 0.38);
+      if (!required && !triggered) ctx.setLineDash([4, 5]);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       if (vib > 0.2) {
-        const nx = Math.cos(g.angle) * Math.sin(time * 42) * vib;
-        const ny = Math.sin(g.angle) * Math.sin(time * 42) * vib;
-        ctx.quadraticCurveTo(mid.x + nx, mid.y + ny, b.x, b.y);
+        const sway = Math.sin(time * 42) * vib;
+        ctx.quadraticCurveTo(mid.x + nx * sway, mid.y + ny * sway, b.x, b.y);
       } else {
         ctx.lineTo(b.x, b.y);
       }
       ctx.stroke();
+      ctx.setLineDash([]);
 
-      ctx.globalAlpha = 1;
+      if (required) {
+        // Double-pylon lock frame: a bracket clamps each end of the string
+        const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        const tx = (b.x - a.x) / len;
+        const ty = (b.y - a.y) / len;
+        const spread = triggered ? 13 : 9; // the clamps open when the gate unlocks
+        ctx.globalAlpha = triggered ? 1 : 0.9;
+        ctx.lineWidth = 2;
+        ctx.shadowColor = activeCol;
+        ctx.shadowBlur = triggered ? 14 : 5;
+        for (const [pt, inward] of [[a, 1], [b, -1]]) {
+          const ix = tx * inward * 11;
+          const iy = ty * inward * 11;
+          ctx.beginPath();
+          for (const side of [-1, 1]) {
+            const sx = pt.x + nx * spread * side;
+            const sy = pt.y + ny * spread * side;
+            ctx.moveTo(pt.x + nx * 4 * side - ix * 0.5, pt.y + ny * 4 * side - iy * 0.5);
+            ctx.lineTo(sx - ix * 0.5, sy - iy * 0.5);
+            ctx.lineTo(sx + ix, sy + iy);
+          }
+          ctx.stroke();
+        }
+        ctx.shadowBlur = 0;
+        this._drawRune(ctx, mid, g.angle, Math.min(7.5, len * 0.16), triggered, activeCol, '#ffe394');
+      }
+
+      ctx.globalAlpha = required || triggered ? 1 : 0.7;
       for (const pt of [a, b]) {
         ctx.fillStyle = '#0a1324';
         ctx.strokeStyle = activeCol;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = required ? 2 : 1.4;
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 5.5, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, required ? 5.5 : 4.2, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
         ctx.fillStyle = activeCol;
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, required ? 2.2 : 1.5, 0, Math.PI * 2);
         ctx.fill();
       }
 
       const deg = ROMAN[g.noteIndex % ROMAN.length];
-      ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.font = `600 10px ${MONO}`;
       ctx.fillStyle = activeCol;
-      ctx.globalAlpha = 0.85;
+      ctx.globalAlpha = required ? 0.9 : 0.55;
       ctx.textAlign = 'center';
-      ctx.fillText(g.required ? `♪ ${deg}` : deg, b.x, b.y - 11);
+      if (uiState.hoveredId === g.id || uiState.selectedId === g.id) {
+        ctx.fillText(`HARMONIC GATE ${deg}${required ? ' · REQUIRED' : ''}`, mid.x, Math.min(a.y, b.y) - 18);
+      } else {
+        // Label the end with more open space around it
+        const room = (pt) => Math.min(Infinity, ...world.bodies.map((bd) => {
+          const q = w2s(bd.x, bd.y);
+          return Math.hypot(q.x - pt.x, q.y - pt.y);
+        }));
+        const end = room(a) > room(b) ? a : b;
+        ctx.fillText(required ? `♪ ${deg}` : deg, end.x, end.y - 16);
+      }
+      ctx.restore();
+    }
+  }
+
+  /** Crisp vector accents on dormant beacons: four notches pointing into the empty socket */
+  _drawBeaconSockets(ctx, world, camera, w2s, time) {
+    for (const bc of world.beacons) {
+      if (bc.ignited) continue;
+      const s = w2s(bc.x, bc.y);
+      const r = bc.radius * camera.zoom;
+      const inviting = 0.5 + 0.5 * Math.sin(time * 1.9 + bc.pulsePhase);
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.fillStyle = '#ffe394';
+      ctx.globalAlpha = 0.6 + 0.3 * inviting;
+      const tip = r * (1.36 - 0.06 * inviting);
+      for (let k = 0; k < 4; k++) {
+        ctx.rotate(Math.PI * 0.5);
+        ctx.beginPath();
+        ctx.moveTo(tip, 0);
+        ctx.lineTo(tip + 7, -3.6);
+        ctx.lineTo(tip + 7, 3.6);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  /** Dashed amber ring at the outer edge of a Black Hole's +6% photon-skim band */
+  _drawPhotonSpheres(ctx, world, camera, w2s, uiState, time) {
+    for (const b of world.bodies) {
+      if (b.type !== BODY_TYPES.BLACK_HOLE) continue;
+      const s = w2s(b.x, b.y);
+      const r = b.radius * PHOTON_SPHERE_RATIO * camera.zoom;
+      const focused = uiState.hoveredId === b.id || uiState.selectedId === b.id;
+      ctx.save();
+      ctx.strokeStyle = '#ffc46b';
+      ctx.globalAlpha = focused ? 0.95 : (world.status === 'ready' ? 0.72 : 0.5);
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([7, 6]);
+      ctx.lineDashOffset = -time * 7;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      if (focused) {
+        ctx.font = `600 10px ${MONO}`;
+        ctx.fillStyle = '#ffd17a';
+        ctx.textAlign = 'center';
+        ctx.fillText('PHOTON SPHERE · +6%', s.x, s.y - r - 9);
+      }
+      ctx.restore();
+    }
+  }
+
+  /** Breathing ring between a Pulsar's lightest and heaviest phase (visual clock only) */
+  _drawPulsarEnvelopes(ctx, world, camera, w2s, time) {
+    for (const b of world.bodies) {
+      if (b.type !== BODY_TYPES.PULSAR) continue;
+      const s = w2s(b.x, b.y);
+      const amp = b.pulseAmp ?? 0.6;
+      const base = b.radius * 2.1 * camera.zoom;
+      const swing = base * 0.42 * amp;
+      const wave = Math.sin(time * (b.pulseFreq ?? 2.2) + (b.pulsePhase ?? 0));
+      ctx.save();
+      ctx.strokeStyle = '#e8a0ff';
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = 0.24;
+      ctx.setLineDash([2, 5]);
+      for (const k of [-1, 1]) {
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, base + swing * k, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.42 + 0.22 * wave;
+      ctx.lineWidth = 1.5 + 0.7 * wave;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, base + swing * wave, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /**
+   * One revolution of every dynamic body, integrated on throwaway copies from the t=0 launch state.
+   * Cached until a mass or position changes; the live world (and its simTime) is never touched.
+   */
+  _getOrbitPaths(world) {
+    const key = world.id + world.bodies.map(b => `${b.initX},${b.initY},${b.mass.toFixed(2)},${b.dynamic}`).join(';');
+    if (this._orbitCache.key === key) return this._orbitCache.paths;
+    const sim = world.bodies.map(b => ({
+      ...b, x: b.initX, y: b.initY, vx: b.initVx, vy: b.initVy, trail: [],
+    }));
+    const paths = sim.filter(b => b.dynamic)
+      .map(b => ({ body: b, points: [{ x: b.x, y: b.y }], closed: false, left: false }));
+    const STRIDE = 3;
+    for (let i = 1; i <= 1800 && paths.some(p => !p.closed); i++) {
+      stepDynamicBodies(sim, PHYSICS.DT, world.nBodyScale, false, i * PHYSICS.DT);
+      if (i % STRIDE !== 0) continue;
+      for (const p of paths) {
+        if (p.closed) continue;
+        const { x, y } = p.body;
+        p.points.push({ x, y });
+        const away = Math.hypot(x - p.points[0].x, y - p.points[0].y);
+        if (away > p.body.radius * 1.5) p.left = true;
+        else if (p.left && away < p.body.radius * 0.4) p.closed = true;
+      }
+    }
+    this._orbitCache = { key, paths: paths.map(p => ({ points: p.points, radius: p.body.radius, step: STRIDE * PHYSICS.DT })) };
+    return this._orbitCache.paths;
+  }
+
+  /** Dotted orbit loop + a future-position ghost gliding along it while the player aims */
+  _drawOrbitPreviews(ctx, world, camera, w2s, time) {
+    if (!world.bodies.some(b => b.dynamic)) return;
+    for (const { points, radius, step } of this._getOrbitPaths(world)) {
+      ctx.save();
+      ctx.strokeStyle = '#ffe0a0';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 1.7;
+      ctx.globalAlpha = 0.42;
+      ctx.setLineDash([0.1, 7]);
+      ctx.beginPath();
+      points.forEach((pt, i) => {
+        const s = w2s(pt.x, pt.y);
+        if (i === 0) ctx.moveTo(s.x, s.y);
+        else ctx.lineTo(s.x, s.y);
+      });
+      ctx.stroke();
+
+      const ghost = points[Math.floor(Math.max(0, time) / step) % points.length];
+      const g = w2s(ghost.x, ghost.y);
+      ctx.setLineDash([3, 4]);
+      ctx.lineWidth = 1.2;
+      ctx.globalAlpha = 0.5;
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, radius * camera.zoom, 0, Math.PI * 2);
+      ctx.stroke();
       ctx.restore();
     }
   }
@@ -382,97 +653,125 @@ export class OverlayRenderer {
     ctx.restore();
   }
 
-  _drawPrediction(ctx, prediction, w2s, time) {
-    const win = prediction.willWin;
+  /**
+   * Resolve one predicted path into drawable samples { x, y, age, dist } (or { break: true }).
+   * The lead probe uses the untrimmed physics `track`; other paths use their recorded trail.
+   */
+  _previewSamples(prediction, idx) {
+    const out = [];
+    let dist = 0;
+    let prev = null;
+    const push = (x, y, age, jump = false) => {
+      if (jump) out.push({ break: true });
+      else if (prev) dist += Math.hypot(x - prev.x, y - prev.y);
+      prev = { x, y, age, dist };
+      out.push(prev);
+    };
+    const track = prediction.track;
+    if (idx === 0 && track && track.length > 1) {
+      for (let i = 0; i < track.length; i++) {
+        const { x, y } = track[i];
+        // Only a portal can move the probe further than this in 1/120 s
+        const jump = prev !== null && Math.hypot(x - prev.x, y - prev.y) > 34;
+        push(x, y, (i + 1) * PHYSICS.DT, jump);
+      }
+      return out;
+    }
+    let jump = false;
+    for (const pt of prediction.paths[idx].points) {
+      if (pt.break) jump = true;
+      else {
+        push(pt.x, pt.y, pt.age ?? 0, jump);
+        jump = false;
+      }
+    }
+    return out;
+  }
+
+  /** Stargazer: the preview ends at 600 u or at the first prism, portal or mirror */
+  _stargazerCut(samples, events) {
+    let lastBeforeBreak = null;
+    const stops = events.filter(ev => ev.type === 'split' || ev.type === 'mirror' || ev.type === 'wormhole');
+    for (const pt of samples) {
+      if (pt.break) return lastBeforeBreak || { dist: PREVIEW.STARGAZER_LEN, age: Infinity };
+      const hit = stops.some(ev => Math.abs((ev.step + 1) * PHYSICS.DT - pt.age) < PHYSICS.DT * 1.6 &&
+        Math.hypot(ev.x - pt.x, ev.y - pt.y) < 34);
+      if (hit || pt.dist >= PREVIEW.STARGAZER_LEN) return { dist: Math.min(pt.dist, PREVIEW.STARGAZER_LEN), age: pt.age };
+      lastBeforeBreak = { dist: pt.dist, age: pt.age };
+    }
+    return { dist: PREVIEW.STARGAZER_LEN, age: Infinity };
+  }
+
+  _drawPrediction(ctx, world, prediction, w2s, stargazer) {
+    const leads = world.emitters.length; // later paths are prism children
+    const count = stargazer ? Math.min(leads, prediction.paths.length) : prediction.paths.length;
+    let markerLimit = stargazer ? 0 : Infinity;
+
     ctx.save();
-    for (let idx = 0; idx < prediction.paths.length; idx++) {
-      const path = prediction.paths[idx];
-      const pts = path.points;
+    ctx.lineJoin = 'round';
+    for (let idx = 0; idx < count; idx++) {
+      const pts = this._previewSamples(prediction, idx);
       if (pts.length < 2) continue;
+      const cut = stargazer ? this._stargazerCut(pts, prediction.events || []) : null;
+      const fadeLen = cut ? Math.min(PREVIEW.STARGAZER_FADE, cut.dist * 0.6) : 0;
+      if (cut) markerLimit = Math.max(markerLimit, cut.age - PHYSICS.DT * 2);
 
-      ctx.strokeStyle = win
-        ? 'rgba(255, 227, 148, 0.90)'
-        : (idx === 0 ? 'rgba(176, 226, 255, 0.64)' : 'rgba(218, 152, 255, 0.62)');
-      ctx.lineWidth = win ? 2.2 : 1.55;
-      ctx.setLineDash(win ? [8, 6] : [5, 7]);
-      ctx.lineDashOffset = -time * (win ? 48 : 28);
-
-      ctx.beginPath();
-      let penDown = false;
-      for (let i = 0; i < pts.length; i++) {
-        const pt = pts[i];
-        if (pt.break) {
-          penDown = false;
-          continue;
-        }
-        const s = w2s(pt.x, pt.y);
-        if (!penDown) {
-          ctx.moveTo(s.x, s.y);
-          penDown = true;
-        } else {
+      const [rgb, halo] = idx < leads ? ['226, 250, 255', '120, 220, 255'] : ['244, 222, 255', '214, 140, 255'];
+      let i = 0;
+      while (i < pts.length - 1) {
+        if (pts[i].break) { i++; continue; }
+        // One short run of samples at a single alpha; runs share their end sample so joins are seamless
+        const start = pts[i];
+        if (cut && start.dist >= cut.dist) break;
+        const first = w2s(start.x, start.y);
+        ctx.beginPath();
+        ctx.moveTo(first.x, first.y);
+        let j = i + 1;
+        for (; j < pts.length && j <= i + PREVIEW.CHUNK && !pts[j].break; j++) {
+          if (cut && pts[j].dist > cut.dist) break;
+          const s = w2s(pts[j].x, pts[j].y);
           ctx.lineTo(s.x, s.y);
         }
+        let alpha = previewAlpha(start.age);
+        if (cut) alpha *= smooth01((cut.dist - start.dist) / Math.max(1, fadeLen));
+        ctx.strokeStyle = `rgba(${halo}, ${(0.20 * alpha).toFixed(3)})`;
+        ctx.lineWidth = 7;
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(${rgb}, ${(0.98 * alpha).toFixed(3)})`;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        i = Math.max(j - 1, i + 1);
       }
-      ctx.stroke();
     }
 
-    // Predicted impact warning crosshairs
-    ctx.setLineDash([]);
-    for (const imp of prediction.impacts) {
-      const s = w2s(imp.x, imp.y);
-      ctx.strokeStyle = imp.type === 'event_horizon' ? 'rgba(255, 118, 92, 0.88)' : 'rgba(255, 165, 102, 0.74)';
-      ctx.lineWidth = 1.6;
-      const r = 6;
-      ctx.beginPath();
-      ctx.moveTo(s.x - r, s.y - r); ctx.lineTo(s.x + r, s.y + r);
-      ctx.moveTo(s.x + r, s.y - r); ctx.lineTo(s.x - r, s.y + r);
-      ctx.stroke();
-    }
-
-    // Predicted relativistic photon-sphere boost indicator
-    for (const p of (prediction.periapses || [])) {
-      const s = w2s(p.x, p.y);
-      ctx.strokeStyle = 'rgba(255, 214, 128, 0.82)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, 7, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // Predicted Phase Mirror reflection diamonds
-    for (const ref of (prediction.reflections || [])) {
-      const s = w2s(ref.x, ref.y);
-      ctx.strokeStyle = '#f5a8ff';
+    // Event glyphs taper with the line they sit on, and never reach past a Stargazer cut
+    for (const ev of (prediction.events || [])) {
+      const age = (ev.step + 1) * PHYSICS.DT;
+      if (age > markerLimit) continue;
+      const s = w2s(ev.x, ev.y);
+      ctx.globalAlpha = previewAlpha(age) * 0.9;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(s.x, s.y - 6);
-      ctx.lineTo(s.x + 6, s.y);
-      ctx.lineTo(s.x, s.y + 6);
-      ctx.lineTo(s.x - 6, s.y);
-      ctx.closePath();
+      if (ev.type === 'impact' || ev.type === 'event_horizon') {
+        ctx.strokeStyle = ev.type === 'event_horizon' ? '#ff765c' : '#ffa566';
+        ctx.moveTo(s.x - 6, s.y - 6); ctx.lineTo(s.x + 6, s.y + 6);
+        ctx.moveTo(s.x + 6, s.y - 6); ctx.lineTo(s.x - 6, s.y + 6);
+      } else if (ev.type === 'photon_skim') {
+        ctx.strokeStyle = '#ffd680';
+        ctx.arc(s.x, s.y, 7, 0, Math.PI * 2);
+      } else if (ev.type === 'mirror') {
+        ctx.strokeStyle = '#f5a8ff';
+        ctx.moveTo(s.x, s.y - 6);
+        ctx.lineTo(s.x + 6, s.y);
+        ctx.lineTo(s.x, s.y + 6);
+        ctx.lineTo(s.x - 6, s.y);
+        ctx.closePath();
+      } else {
+        continue;
+      }
       ctx.stroke();
     }
     ctx.restore();
-  }
-
-  _drawLockReticles(ctx, world, camera, w2s, prediction, time) {
-    for (const bc of world.beacons) {
-      if (bc.ignited || !prediction.hitBeacons.has(bc.id)) continue;
-      const s = w2s(bc.x, bc.y);
-      const r = (bc.radius + 11) * camera.zoom;
-      ctx.save();
-      ctx.translate(s.x, s.y);
-      ctx.rotate(time * 0.95);
-      ctx.strokeStyle = '#ffe394';
-      ctx.lineWidth = 1.9;
-      for (let k = 0; k < 4; k++) {
-        ctx.rotate(Math.PI * 0.5);
-        ctx.beginPath();
-        ctx.arc(0, 0, r, -0.34, 0.34);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
   }
 
   _drawBodyInstrumentation(ctx, world, camera, w2s, uiState, time) {
@@ -486,7 +785,7 @@ export class OverlayRenderer {
         const isAnti = b.mass < 0;
         const isPulsar = b.type === BODY_TYPES.PULSAR;
         const accent = isAnti ? '#38f5c7' : (isPulsar ? '#e26bff' : (b.type === BODY_TYPES.WELL ? '#5ca8ff' : '#ffd17a'));
-        const ringR = Math.max(sr + 10, 26);
+        const ringR = getMassRingRadiusPx(b, camera.zoom) - 6;
 
         ctx.save();
         ctx.strokeStyle = accent;
@@ -497,7 +796,9 @@ export class OverlayRenderer {
         ctx.arc(s.x, s.y, ringR, 0, Math.PI * 2);
         ctx.stroke();
 
-        if ((isSelected || isHovered) && b.mass !== 0) {
+        if ((isSelected || isHovered) && hasMassRing(b)) {
+          this._drawMassKnob(ctx, b, s, camera.zoom, world.mode === 'sandbox', accent, uiState.massDragId === b.id);
+        } else if ((isSelected || isHovered) && b.mass !== 0) {
           const effM = b.currentMass ?? b.mass;
           const massNorm = Math.min(1, Math.abs(effM) / 4.8);
           ctx.setLineDash([]);
@@ -506,28 +807,35 @@ export class OverlayRenderer {
           ctx.beginPath();
           ctx.arc(s.x, s.y, ringR + 6, -Math.PI * 0.5, -Math.PI * 0.5 + massNorm * Math.PI * 2);
           ctx.stroke();
+        }
 
+        // The popover already reports a selected node's mass
+        if (b.mass !== 0 && ((isHovered && !isSelected) || uiState.massDragId === b.id)) {
+          const effM = b.currentMass ?? b.mass;
+          ctx.globalAlpha = 0.88;
           ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
           ctx.fillStyle = accent;
           ctx.textAlign = 'center';
           const sign = effM < 0 ? '−' : '+';
           const tag = isAnti ? 'ANTIGRAV' : (isPulsar ? 'PULSAR' : 'GRAVITY');
-          ctx.fillText(`${tag} ${sign}${Math.abs(effM).toFixed(1)} M☉`, s.x, s.y + ringR + 20);
-          if (b.movable) {
+          ctx.fillText(`${tag} ${sign}${Math.abs(effM).toFixed(1)} M☉`, s.x, s.y + ringR + 30);
+          if (hasMassRing(b) && !isSelected) {
             ctx.fillStyle = 'rgba(220, 232, 250, 0.65)';
             ctx.font = '500 9px ui-monospace, SFMono-Regular, Menlo, monospace';
-            ctx.fillText('DRAG TO MOVE · SCROLL TO TUNE', s.x, s.y + ringR + 32);
+            ctx.fillText('DRAG TO MOVE · DRAG RING TO TUNE', s.x, s.y + ringR + 43);
           }
         }
         ctx.restore();
       }
 
-      if (this.showLabels && b.label && !uiState.titleOpen) {
+      if (this.showLabels && b.label && (isHovered || isSelected)) {
         ctx.save();
         ctx.font = '500 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillStyle = 'rgba(218, 230, 248, 0.56)';
+        ctx.fillStyle = 'rgba(232, 240, 255, 0.92)';
         ctx.textAlign = 'center';
-        ctx.fillText(b.label.toUpperCase(), s.x, s.y + sr + 16);
+        ctx.shadowColor = '#040510';
+        ctx.shadowBlur = 6;
+        ctx.fillText(b.label.toUpperCase(), s.x, s.y - Math.max(sr + 10, 26) - 14);
         ctx.restore();
       }
     }
@@ -548,6 +856,38 @@ export class OverlayRenderer {
         ctx.restore();
       }
     }
+  }
+
+  /** Strength arc with a draggable glowing knob; turning or pulling it retunes the node's mass */
+  _drawMassKnob(ctx, b, s, zoom, isSandbox, accent, dragging) {
+    const knob = getMassKnob(b, zoom, isSandbox);
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.setLineDash([3, 5]);
+    ctx.lineWidth = 1.2;
+    ctx.globalAlpha = 0.45;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, knob.r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.lineWidth = 3;
+    ctx.globalAlpha = 0.92;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, knob.r, -Math.PI * 0.5, knob.angle);
+    ctx.stroke();
+
+    ctx.globalAlpha = 1;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = dragging ? 20 : 12;
+    ctx.fillStyle = dragging ? '#ffffff' : accent;
+    ctx.strokeStyle = '#f6fbff';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(s.x + knob.dx, s.y + knob.dy, dragging ? 8 : 6.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   _drawEmitterControls(ctx, world, camera, w2s, uiState, time) {
@@ -584,9 +924,16 @@ export class OverlayRenderer {
       ctx.fill();
       ctx.stroke();
 
+      // Numbers only while they are changing: during a drag, or briefly after arrow-key aiming
+      const keyLeft = (uiState.aimReadoutUntil || 0) - performance.now();
+      if (!isAiming && keyLeft <= 0) {
+        ctx.restore();
+        continue;
+      }
+      ctx.globalAlpha = isAiming ? 1 : Math.min(1, keyLeft / 300);
       const deg = ((-em.angle * 180) / Math.PI).toFixed(1);
       ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillStyle = isAiming ? '#ffe394' : 'rgba(220, 234, 255, 0.76)';
+      ctx.fillStyle = '#ffe394';
       ctx.textAlign = 'left';
       ctx.fillText(`θ ${deg}°  v ${Math.round(em.speed)}`, hx + 12, hy + 4);
       ctx.restore();
@@ -683,26 +1030,5 @@ export class OverlayRenderer {
       ctx.fillText(c.text, s.x, s.y - 18 - t * 28);
       ctx.restore();
     }
-  }
-
-  _drawScaleBar(ctx, camera) {
-    const barWorld = 100;
-    const barPx = barWorld * camera.zoom;
-    const x = 22;
-    const y = this.cssHeight - 86;
-
-    ctx.save();
-    ctx.strokeStyle = 'rgba(180, 204, 238, 0.34)';
-    ctx.fillStyle = 'rgba(180, 204, 238, 0.48)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(x, y - 4);
-    ctx.lineTo(x, y);
-    ctx.lineTo(x + barPx, y);
-    ctx.lineTo(x + barPx, y - 4);
-    ctx.stroke();
-    ctx.font = '500 9px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText('1.0 AU', x, y - 8);
-    ctx.restore();
   }
 }

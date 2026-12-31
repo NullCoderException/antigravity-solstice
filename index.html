@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ANTIGRAVITY // SOLSTICE — Psychedelic Relativistic Gravity &amp; Harmonic Orrery</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4L35.5 28.5 60 32 35.5 35.5 32 60 28.5 35.5 4 32 28.5 28.5Z' fill='%23ffe394'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -44,166 +45,146 @@
     </div>
   </section>
 
-  <!-- Floating Top Observatory Strip -->
-  <header id="hud-top" class="hud-top hidden">
-    <div class="hud-group">
-      <button id="btn-map" class="brand-pill" title="Open Interactive Constellation Star Chart">
-        <span class="brand-star">✦</span>
-        <span class="brand-text">SOLSTICE</span>
-      </button>
-      <div class="mode-switch" role="tablist">
-        <button id="tab-campaign" class="mode-tab active" data-mode="campaign">Campaign</button>
-        <button id="tab-drift" class="mode-tab" data-mode="drift">Drift</button>
-        <button id="tab-sandbox" class="mode-tab" data-mode="sandbox">Architect</button>
-      </div>
-      <div class="sector-readout">
-        <span id="hud-sector-code" class="sector-code">SOL-01</span>
-        <span id="hud-sector-title" class="sector-title">First Light</span>
-      </div>
-    </div>
+  <!-- LAYER 1 — Minimal play surface: sector pill · objective pips · audio + settings -->
+  <header id="hud-top" class="hud-top hud-layer hidden">
+    <button id="btn-map" class="sector-pill" aria-haspopup="dialog" title="Constellation Map, Modes, Help &amp; Share">
+      <span id="hud-sector-code" class="sector-code">SOL-01</span>
+      <span class="sector-sep">·</span>
+      <span id="hud-sector-title" class="sector-title">First Light</span>
+      <span class="sector-caret" aria-hidden="true">▾</span>
+    </button>
 
-    <div class="hud-group hud-telemetry" id="hud-campaign-stats">
-      <div class="stat-pill" title="Solstice Beacons Ignited">
-        <span class="stat-label">BEACONS</span>
-        <span id="stat-beacons" class="stat-value">0 / 1</span>
-      </div>
-      <div class="stat-pill" title="Stardust Motes Collected">
-        <span class="stat-label">MOTES</span>
-        <span id="stat-motes" class="stat-value">0 / 3</span>
-      </div>
-      <div class="stat-pill hidden" id="stat-gates-wrap" title="Required Harmonic Gates">
-        <span class="stat-label">GATES</span>
-        <span id="stat-gates" class="stat-value">0 / 0</span>
-      </div>
-      <div class="stat-pill flow-pill" id="stat-flow-wrap" title="Harmonic Flow Resonance Chain">
-        <span class="stat-label">FLOW</span>
-        <span id="stat-flow-val" class="stat-value flow-val">READY</span>
-        <div class="flow-bar"><div id="stat-flow-fill" class="flow-fill"></div></div>
-      </div>
-    </div>
+    <!-- Frameless diegetic objective pips (display only) -->
+    <div id="hud-pips" class="hud-pips" role="img" aria-label="Sector objectives"></div>
 
-    <div class="hud-group hud-actions">
-      <select id="select-theme" class="hud-select" title="Cosmic Visual Theme"></select>
-      <select id="select-scale" class="hud-select" title="Harmonic Musical Scale">
-        <option value="solstice">♪ Lydian</option>
-        <option value="winter">♪ Pentatonic</option>
-        <option value="kepler">♪ Kepler</option>
-        <option value="dorian">♪ Dorian</option>
-        <option value="hirajoshi">♪ Hirajoshi</option>
-        <option value="astral">♪ Mixolydian</option>
-      </select>
-      <button id="btn-grid" class="icon-btn active" title="Toggle Spacetime Fabric Grid (G)">Grid</button>
-      <button id="btn-fx" class="icon-btn" title="Atmosphere &amp; Visual Settings">FX</button>
-      <button id="btn-fit" class="icon-btn" title="Frame Star System (F)">Fit</button>
-      <button id="btn-mute" class="icon-btn" title="Toggle Audio (M)">Audio</button>
-      <button id="btn-snapshot" class="icon-btn" title="Capture Constellation Postcard PNG">Photo</button>
-      <button id="btn-help" class="icon-btn" title="Controls &amp; Physics Guide (?)">?</button>
+    <div class="hud-corner">
+      <button id="btn-mute" class="round-btn" title="Toggle Audio (M)" aria-label="Toggle audio">♪</button>
+      <button id="btn-drawer" class="round-btn" title="Live Observatory Settings" aria-label="Observatory settings" aria-expanded="false" aria-controls="drawer">⚙</button>
     </div>
   </header>
 
-  <!-- Quick Atmosphere & Visual FX Popover -->
-  <div id="fx-popover" class="fx-popover hidden">
-    <div class="fx-title">ATMOSPHERE &amp; SYNESTHESIA</div>
-    <div class="insp-row">
-      <label><span>Psychedelia</span><span id="fx-psych-val">Cosmic</span></label>
-      <input id="fx-psych-slider" type="range" min="0.45" max="1.60" step="0.05" value="1.05" />
-    </div>
-    <div class="insp-row fx-inline">
-      <span>Render Quality</span>
-      <select id="fx-quality" class="hud-select">
-        <option value="ultra">Ultra (Retina 2×)</option>
-        <option value="high">High (1.5×)</option>
-        <option value="balanced">Balanced (1×)</option>
-      </select>
-    </div>
-    <label class="fx-check">
-      <input id="fx-flow-pulse" type="checkbox" checked />
-      <span>Adaptive Flow Pulse &amp; Arp</span>
-    </label>
-    <label class="fx-check">
-      <input id="fx-reduced" type="checkbox" />
-      <span>Reduced Motion / Gentle Flash</span>
-    </label>
-    <button id="btn-cinema" class="fx-cinema-btn">Enter Cinema Mode <kbd>H</kbd></button>
-  </div>
-
-  <!-- Subtle Sector Hint Banner (Auto-dims during flight!) -->
-  <div id="hint-banner" class="hint-banner hidden">
+  <!-- Auto-fading coach-mark (recall with the ? chip) -->
+  <div id="hint-banner" class="hint-banner" role="status">
     <span id="hint-text"></span>
   </div>
 
-  <!-- Contextual Right Node Inspector -->
-  <aside id="inspector" class="inspector hidden">
-    <div class="inspector-header">
-      <span id="insp-title" class="insp-title">ANTIGRAVITY NODE</span>
-      <button id="insp-close" class="insp-close" title="Deselect">×</button>
+  <!-- Slim floating capsule dock -->
+  <footer id="hud-bottom" class="hud-bottom hud-layer hidden">
+    <div class="dock-capsule">
+      <button id="btn-prev-level" class="dock-icon" title="Previous Sector" aria-label="Previous sector">‹</button>
+      <button class="tool-chip" data-tool="well" id="chip-well" title="Place Positive Gravity Well">
+        <span class="chip-dot dot-sapphire"></span><span class="chip-name">Gravity Well</span><span class="chip-count" id="count-well">0</span>
+      </button>
+      <button class="tool-chip" data-tool="repulsor" id="chip-repulsor" title="Place Negative-Mass Antigravity Repulsor">
+        <span class="chip-dot dot-mint"></span><span class="chip-name">Antigravity</span><span class="chip-count" id="count-repulsor">0</span>
+      </button>
+      <button id="btn-undo" class="dock-icon hidden" title="Undo Last Edit (⌘Z)" aria-label="Undo last edit"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5L4 9l4 4"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11h-3"/></svg></button>
+      <button id="btn-launch" class="btn-launch"><span id="launch-label">LAUNCH</span> <kbd id="launch-key">SPACE</kbd></button>
+      <button id="btn-sb-clear" class="dock-icon dock-text hidden" title="Clear Active Trails">Clear</button>
+      <button id="btn-hint" class="dock-icon" title="Show Sector Hint" aria-label="Show sector hint">?</button>
+      <button id="btn-next-level" class="dock-icon" title="Next Sector" aria-label="Next sector">›</button>
     </div>
-    <div class="inspector-body" id="insp-body"></div>
-  </aside>
+  </footer>
 
-  <!-- Floating Bottom Control Dock -->
-  <footer id="hud-bottom" class="hud-bottom hidden">
-    <!-- Campaign & Cosmic Drift Dock -->
-    <div id="dock-campaign" class="dock-row">
-      <div class="dock-section" id="campaign-inventory">
-        <button class="tool-chip active" data-tool="select" title="Select, Aim &amp; Drag">
-          <span class="chip-dot dot-gold"></span> Aim / Move
-        </button>
-        <button class="tool-chip" data-tool="well" id="chip-well" title="Place Positive Gravity Well">
-          <span class="chip-dot dot-sapphire"></span> Gravity Well <span class="chip-count" id="count-well">0</span>
-        </button>
-        <button class="tool-chip" data-tool="repulsor" id="chip-repulsor" title="Place Negative-Mass Antigravity Repulsor">
-          <span class="chip-dot dot-mint"></span> Antigravity <span class="chip-count" id="count-repulsor">0</span>
-        </button>
+  <!-- LAYER 2 — Live Observatory Drawer (non-blocking; every control applies over the running canvas) -->
+  <aside id="drawer" class="drawer" aria-label="Live Observatory settings">
+    <div class="drawer-head">
+      <span class="drawer-title">LIVE OBSERVATORY</span>
+      <button id="btn-drawer-close" class="insp-close" title="Close (Esc)" aria-label="Close settings">×</button>
+    </div>
+
+    <section class="drawer-section">
+      <h3>Atmosphere</h3>
+      <div id="theme-grid" class="theme-grid" role="group" aria-label="Visual theme"></div>
+      <label class="drawer-row"><span>Musical Scale</span>
+        <select id="select-scale" class="hud-select">
+          <option value="solstice">♪ Lydian</option>
+          <option value="winter">♪ Pentatonic</option>
+          <option value="kepler">♪ Kepler</option>
+          <option value="dorian">♪ Dorian</option>
+          <option value="hirajoshi">♪ Hirajoshi</option>
+          <option value="astral">♪ Mixolydian</option>
+        </select>
+      </label>
+      <div class="insp-row">
+        <label for="fx-psych-slider"><span>Psychedelia</span><span id="fx-psych-val">Cosmic</span></label>
+        <input id="fx-psych-slider" type="range" min="0.45" max="1.60" step="0.05" value="1.05" />
       </div>
+      <label class="drawer-row"><span>Render Quality</span>
+        <select id="fx-quality" class="hud-select">
+          <option value="ultra">Ultra (2×)</option>
+          <option value="high">High (1.5×)</option>
+          <option value="balanced">Balanced (1×)</option>
+        </select>
+      </label>
+    </section>
 
-      <div class="dock-section dock-primary">
-        <button id="btn-prev-level" class="icon-btn" title="Previous Sector">‹</button>
-        <button id="btn-launch" class="btn-launch">LAUNCH <kbd>SPACE</kbd></button>
-        <button id="btn-reset" class="icon-btn" title="Reset Flight (R)">Reset</button>
-        <button id="btn-undo" class="icon-btn" title="Undo Last Edit (⌘Z)">Undo</button>
-        <button id="btn-next-level" class="icon-btn" title="Next Sector">›</button>
-      </div>
+    <section class="drawer-section">
+      <h3>View</h3>
+      <label class="drawer-row"><span>Spacetime Grid <kbd>G</kbd></span><input id="fx-grid" class="switch" type="checkbox" checked /></label>
+      <label class="drawer-row"><span>Flow Pulse &amp; Arp</span><input id="fx-flow-pulse" class="switch" type="checkbox" checked /></label>
+      <label class="drawer-row"><span>Reduced Motion</span><input id="fx-reduced" class="switch" type="checkbox" /></label>
+    </section>
 
-      <div class="dock-section">
-        <button id="btn-flow-stream" class="icon-btn" title="Toggle Continuous Live Flow Stream (L)">Stream</button>
-        <div class="timescale-group" title="Time Dilation ([ / ])">
+    <section class="drawer-section">
+      <h3>Challenge</h3>
+      <label class="drawer-row"><span>Stargazer Preview<small>Short trajectory; ends at the first prism, portal or mirror</small></span><input id="fx-stargazer" class="switch" type="checkbox" /></label>
+      <label class="drawer-row"><span>Unlock All Sectors<small>Every sector is open today; saved for progression</small></span><input id="fx-unlock" class="switch" type="checkbox" /></label>
+    </section>
+
+    <section class="drawer-section">
+      <h3>Time</h3>
+      <div class="drawer-row"><span>Dilation <kbd>[</kbd> <kbd>]</kbd></span>
+        <div class="timescale-group">
           <button class="ts-btn" data-scale="0.25">0.25×</button>
           <button class="ts-btn active" data-scale="1">1×</button>
           <button class="ts-btn" data-scale="2">2×</button>
         </div>
-        <button id="btn-pause" class="icon-btn" title="Pause / Plan (P)">Pause</button>
       </div>
+      <div class="drawer-actions">
+        <button id="btn-pause" class="drawer-btn"><span id="pause-label">Pause</span> <kbd>P</kbd></button>
+        <button id="btn-flow-stream" class="drawer-btn"><span>Live Stream</span> <kbd>L</kbd></button>
+      </div>
+    </section>
+
+    <section class="drawer-section">
+      <h3>Camera &amp; Help</h3>
+      <div class="drawer-actions">
+        <button id="btn-fit" class="drawer-btn"><span>Fit View</span> <kbd>F</kbd></button>
+        <button id="btn-cinema" class="drawer-btn"><span>Cinema</span> <kbd>H</kbd></button>
+        <button id="btn-snapshot" class="drawer-btn"><span>Save Postcard</span></button>
+        <button id="btn-help" class="drawer-btn"><span>Controls</span> <kbd>?</kbd></button>
+      </div>
+    </section>
+  </aside>
+
+  <!-- LAYER 3 — Architect Sandbox palette (collapsible left icon rail; icons injected by hud.js) -->
+  <nav id="rail" class="rail hidden" aria-label="Architect tools">
+    <button id="btn-rail-toggle" class="rail-toggle" aria-expanded="true" aria-controls="rail-tools" title="Collapse palette">‹</button>
+    <div id="rail-tools" class="rail-tools">
+      <button class="tool-chip" data-tool="select" data-tip="Move / Aim"></button>
+      <button class="tool-chip" data-tool="star" data-tip="Star"></button>
+      <button class="tool-chip" data-tool="blackhole" data-tip="Black Hole"></button>
+      <button class="tool-chip" data-tool="pulsar" data-tip="Pulsar"></button>
+      <button class="tool-chip" data-tool="repulsor" data-tip="Antigravity"></button>
+      <button class="tool-chip" data-tool="well" data-tip="Gravity Well"></button>
+      <button class="tool-chip" data-tool="planet" data-tip="Planet"></button>
+      <button class="tool-chip" data-tool="mirror" data-tip="Phase Mirror"></button>
+      <button class="tool-chip" data-tool="wormhole" data-tip="Wormhole"></button>
+      <button class="tool-chip" data-tool="splitter" data-tip="Prism"></button>
+      <button class="tool-chip" data-tool="gate" data-tip="Harmonic Gate"></button>
+      <button class="tool-chip" data-tool="beacon" data-tip="Beacon"></button>
     </div>
+  </nav>
 
-    <!-- Architect Sandbox Dock -->
-    <div id="dock-sandbox" class="dock-row hidden">
-      <div class="dock-section">
-        <select id="select-preset" class="hud-select preset-select" title="Load Cosmic Orrery Preset"></select>
-      </div>
-
-      <div class="dock-section sandbox-palette">
-        <button class="tool-chip active" data-tool="select">Move</button>
-        <button class="tool-chip" data-tool="star"><span class="chip-dot dot-gold"></span>Star</button>
-        <button class="tool-chip" data-tool="blackhole"><span class="chip-dot dot-amber"></span>Black Hole</button>
-        <button class="tool-chip" data-tool="pulsar"><span class="chip-dot dot-pulsar"></span>Pulsar</button>
-        <button class="tool-chip" data-tool="repulsor"><span class="chip-dot dot-mint"></span>Antigrav</button>
-        <button class="tool-chip" data-tool="well"><span class="chip-dot dot-sapphire"></span>Well</button>
-        <button class="tool-chip" data-tool="planet"><span class="chip-dot dot-blue"></span>Planet</button>
-        <button class="tool-chip" data-tool="mirror"><span class="chip-dot dot-mirror"></span>Mirror</button>
-        <button class="tool-chip" data-tool="wormhole"><span class="chip-dot dot-cyan"></span>Wormhole</button>
-        <button class="tool-chip" data-tool="splitter"><span class="chip-dot dot-prism"></span>Prism</button>
-        <button class="tool-chip" data-tool="gate"><span class="chip-dot dot-gate"></span>Gate</button>
-        <button class="tool-chip" data-tool="beacon"><span class="chip-dot dot-gold"></span>Beacon</button>
-      </div>
-
-      <div class="dock-section">
-        <button id="btn-sb-launch" class="btn-launch btn-launch-sm">PULSE <kbd>SPACE</kbd></button>
-        <button id="btn-sb-clear" class="icon-btn" title="Clear Active Trails">Clear</button>
-        <button id="btn-share" class="icon-btn" title="Copy Shareable System URL">Share</button>
-      </div>
+  <!-- Near-node contextual popover (positioned every frame by hud.js) -->
+  <div id="popover" class="popover hidden" role="group" aria-label="Selected node">
+    <div class="popover-head">
+      <span id="insp-title" class="insp-title">ANTIGRAVITY NODE</span>
+      <button id="insp-close" class="insp-close" title="Deselect" aria-label="Deselect">×</button>
     </div>
-  </footer>
+    <div id="insp-body"></div>
+  </div>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden"></div>
@@ -236,8 +217,8 @@
     </div>
   </div>
 
-  <!-- Interactive Constellation Star Chart Modal -->
-  <div id="map-modal" class="modal-backdrop hidden">
+  <!-- Constellation Map & Mode Sheet (simulation holds while open) -->
+  <div id="map-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Constellation Map and Modes">
     <div class="modal-card map-card">
       <div class="modal-header">
         <div>
@@ -245,7 +226,16 @@
           <h2 class="modal-title">The Solstice Relay · 3 Acts</h2>
           <div id="map-summary" class="map-summary">0 / 54 ★</div>
         </div>
-        <button id="btn-map-close" class="icon-btn">Close</button>
+        <div class="sheet-actions">
+          <button id="btn-sheet-help" class="icon-btn" title="Controls &amp; Physics Guide">? Help</button>
+          <button id="btn-share" class="icon-btn" title="Copy Shareable System URL">Share link</button>
+          <button id="btn-map-close" class="icon-btn">Close</button>
+        </div>
+      </div>
+      <div class="mode-switch" role="group" aria-label="Game mode">
+        <button class="mode-tab" data-mode="campaign">Campaign</button>
+        <button class="mode-tab" data-mode="drift">Cosmic Drift</button>
+        <button class="mode-tab" data-mode="sandbox">Architect</button>
       </div>
       <div class="constellation-stage">
         <svg id="map-constellation-svg" viewBox="0 0 900 124" width="100%" height="124"></svg>
@@ -272,7 +262,7 @@
           <ul>
             <li><strong>Drag Aim Handle</strong> — Set launch angle &amp; velocity</li>
             <li><strong>Drag Nodes</strong> — Move Gravity Wells &amp; Antigravity live (plus Phase Mirrors &amp; bodies in Architect Sandbox)</li>
-            <li><strong>Scroll over Node</strong> — Tune mass (or rotate Phase Mirrors in Architect Sandbox)</li>
+            <li><strong>Drag the Ring Knob</strong> or <strong>Scroll over Node</strong> — Tune mass (scroll also rotates Phase Mirrors in Architect Sandbox)</li>
             <li><strong>Scroll / Drag Space</strong> — Zoom &amp; pan observatory camera</li>
             <li><strong>Right-Click Node</strong> — Remove placed node back to inventory</li>
           </ul>

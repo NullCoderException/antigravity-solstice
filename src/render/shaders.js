@@ -207,6 +207,7 @@ void main() {
 
   // Propagating Gravitational Wave Ripples from live gameplay events!
   vec3 rippleGlow = vec3(0.0);
+  float rippleEnergy = 0.0;
   for (int i = 0; i < 12; i++) {
     if (i >= uRippleCount) break;
     vec4 rp = uRipples[i];
@@ -223,6 +224,7 @@ void main() {
     float wave = env + envTrail;
 
     if (wave > 0.002) {
+      rippleEnergy += wave;
       vec2 dir = diff / max(dist, 1.0);
       float disp = sin((dist - waveR) * 0.14) * wave * 28.0 * psych;
       gridWarp += dir * disp;
@@ -230,7 +232,7 @@ void main() {
 
       // Subtle iridescent wave crest shimmer
       vec3 irid = 0.65 + 0.35 * cos(vec3(0.0, 2.1, 4.2) + dist * 0.025 - uTime * 3.0);
-      rippleGlow += mix(uRippleColors[i], irid, 0.32 * psych) * wave * (0.42 + 0.28 * psych);
+      rippleGlow += mix(uRippleColors[i], irid, 0.32 * psych) * wave * (0.20 + 0.14 * psych);
     }
   }
 
@@ -296,7 +298,9 @@ void main() {
     vec3 lineCol = mix(neutralCol, fieldCol, clamp(totalCurv * 0.56, 0.0, 1.0));
 
     float distFade = exp(-length(world) * 0.00058);
-    float curvBoost = 1.0 + totalCurv * (0.78 + 0.32 * bass + 0.35 * flow);
+    // Quiet ambient fabric that lights up only where mass or a passing ripple bends it
+    float localGlow = smoothstep(1.4, 3.2, posPot + negPot) + min(rippleEnergy, 1.2);
+    float curvBoost = 1.0 + totalCurv * (0.62 + 0.32 * bass + 0.35 * flow) + localGlow * 2.6;
     float gridAlpha = (minorLine * 0.068 + majorLine * 0.142) * distFade * curvBoost * uGridOpacity;
     bg += lineCol * gridAlpha;
 
@@ -310,7 +314,7 @@ void main() {
       float cLine = (1.0 - min(cWave, 1.0)) * smoothstep(0.30, 0.85, abs(netPot)) * smoothstep(3.1, 1.5, abs(netPot));
       vec3 cCol = netPot >= 0.0 ? uThemeGridPos : uThemeGridNeg;
       cCol = mix(cCol, prismTint * 1.15, flow * 0.3 * psych);
-      bg += cCol * cLine * (0.15 + 0.12 * mid + 0.10 * flow) * uContourOpacity;
+      bg += cCol * cLine * (0.15 + 0.12 * mid + 0.10 * flow) * (1.0 + localGlow * 1.5) * uContourOpacity;
     }
   }
 
@@ -384,13 +388,13 @@ out vec4 fragColor;
 
 uniform int uKind;
 // 0=star, 1=blackhole, 2=repulsor, 3=well, 4=planet, 5=asteroid,
-// 6=wormhole, 7=splitter, 8=beacon, 9=mote, 10=emitter, 11=pulsar
+// 6=wormhole, 7=splitter, 8=beacon, 9=mote, 10=emitter, 11=pulsar, 12=probe head
 uniform float uTime;
 uniform float uBodyRadiusRatio;
 uniform vec3 uColorCore;
 uniform vec3 uColorMid;
 uniform vec3 uColorGlow;
-uniform vec4 uParams; // x=param1 (spin/ignited/massNorm/pulseNorm), y=flash, z=seed, w=lightAngle
+uniform vec4 uParams; // x=param1 (spin/ignited/massNorm/pulseNorm), y=flash, z=seed, w=lightAngle / headingAngle
 uniform vec4 uAudio;  // x=bass, y=mid, z=high, w=flow
 
 float hash21(vec2 p) {
@@ -481,13 +485,15 @@ void main() {
       vec2 sphUv = p / max(R, 0.001) * (1.28 / (z + 0.52));
       float p1 = fbm(sphUv * 3.0 + vec2(uTime * 0.26, -uTime * 0.18) + seed);
       float p2 = fbm(sphUv * 5.6 - vec2(uTime * 0.34, uTime * 0.22) + p1 * 1.65);
-      float gran = mix(p1, p2, 0.58);
+      float gran = smoothstep(0.24, 0.72, mix(p1, p2, 0.62));
 
       float limb = pow(z, 0.40);
-      vec3 surf = mix(uColorGlow * 0.90, uColorMid * 1.45, gran);
-      surf = mix(surf, uColorCore * 2.05, smoothstep(0.30, 0.90, limb * (0.66 + 0.58 * gran)));
+      vec3 surf = mix(uColorGlow * 0.62, uColorMid * 1.05, gran);
+      // Only the hottest granule tops reach the core colour, so convection cells stay readable
+      surf = mix(surf, uColorCore * 1.30, 0.72 * smoothstep(0.55, 1.22, limb * (0.30 + 0.92 * gran)));
+      surf *= 0.62 + 0.38 * smoothstep(0.12, 0.62, gran);
       // Incandescent chromospheric rim prominence
-      surf += uColorMid * pow(1.0 - z, 2.8) * 0.85;
+      surf += uColorMid * pow(1.0 - z, 2.8) * 0.55;
 
       float discMask = smoothstep(1.04, 0.95, rn);
       col = mix(col, surf, discMask);
@@ -520,7 +526,7 @@ void main() {
 
     vec3 recedingTint = mix(uColorGlow, vec3(0.95, 0.28, 0.55), 0.22);
     vec3 diskBase = mix(recedingTint * 1.25, uColorMid * 1.70, smoothstep(-0.6, 0.7, side));
-    vec3 diskCol = mix(diskBase, uColorCore * 2.35, smoothstep(0.55, 1.45, diskI));
+    vec3 diskCol = mix(diskBase, uColorCore * 1.55, smoothstep(0.55, 1.45, diskI));
 
     // Gravitationally lensed UPPER & LOWER Einstein Arches (light bent over/under the black hole!)
     float archBand = smoothstep(0.98, 1.14, rn) * exp(-(rn - 1.12) * 1.95);
@@ -531,7 +537,7 @@ void main() {
                  + uColorCore * smoothstep(0.7, 1.4, archI) * 0.9;
 
     // Razor-sharp incandescent Photon Sphere ring at Schwarzschild shadow edge
-    float photonRing = exp(-pow((rn - 1.045) / 0.042, 2.0)) * (2.35 + 0.35 * flow);
+    float photonRing = exp(-pow((rn - 1.045) / 0.042, 2.0)) * (1.45 + 0.35 * flow);
     vec3 photonCol = mix(uColorMid, vec3(1.0, 0.97, 0.90), 0.72) * photonRing;
 
     // Back-half disk + Einstein arches + photon ring
@@ -564,7 +570,7 @@ void main() {
     float outerField = exp(-rn * 0.52) * 0.40 * hex1 * smoothstep(1.0, 0.16, r);
     float rim = exp(-pow((rn - 1.0) / 0.095, 2.0)) * 1.85 * hex2;
     float innerRim = exp(-pow((rn - 0.56) / 0.08, 2.0)) * 1.15 * hex1;
-    float core = exp(-rn * rn * 2.4) * 2.15;
+    float core = exp(-rn * rn * 3.4) * 1.25;
 
     col = uColorGlow * (outerField * strength + ringPulse * 1.10)
         + uColorMid * (rim + innerRim * 0.85)
@@ -701,43 +707,73 @@ void main() {
     alpha = clamp(facet * 0.94 + innerEdge + halo + causticRays * 0.7, 0.0, 1.0);
   }
 
-  // ── 8: SOLSTICE BEACON (ASTROLABE SUPERNOVA) ─────────────────────────────
+  // ── 8: SOLSTICE BEACON (HOLLOW ASTROLABE SOCKET -> SUPERNOVA) ────────────
   else if (uKind == 8) {
-    float ignited = uParams.x;
-    float pulse = 0.85 + 0.15 * sin(uTime * 3.2 + seed);
+    if (uParams.x < 0.5) {
+      // Dormant: an empty, slowly turning astrolabe. Nothing solid, nothing bright in the middle.
+      float t = uTime * 0.42 + seed;
+      float px = fwidth(rn);
+      // Outer golden ring broken into three arcs
+      float gapA = smoothstep(-0.90, -0.78, cos((ang - t) * 3.0));
+      float outer = smoothstep(0.055 + px, 0.055, abs(rn - 1.0)) * gapA;
+      // Counter-rotating cyan inner ring in four arcs
+      float gapB = smoothstep(-0.55, -0.35, cos((ang + t * 1.5) * 4.0));
+      float inner = smoothstep(0.035 + px, 0.035, abs(rn - 0.70)) * gapB;
+      // Graduation ticks around the rim
+      float tick = smoothstep(0.93, 0.985, cos((ang - t) * 24.0))
+                 * smoothstep(1.13 - px, 1.13, rn) * smoothstep(1.25 + px, 1.25, rn);
+      float halo = exp(-pow((rn - 1.0) / 0.22, 2.0)) * (0.16 + 0.07 * sin(uTime * 1.8 + seed));
+      float socket = smoothstep(1.0, 0.90, rn) * 0.78;
 
-    float ring = exp(-pow((rn - 1.02) / 0.085, 2.0)) * mix(1.15, 2.05, ignited) * pulse;
-    float ring2 = exp(-pow((rn - 1.42) / 0.08, 2.0)) * ignited * (0.65 + 0.35 * sin(ang * 8.0 + uTime * 2.4));
+      vec3 gold = vec3(1.0, 0.80, 0.40);
+      vec3 cyan = vec3(0.36, 0.88, 1.0);
+      float line = max(max(outer, inner), tick * 0.7);
+      vec3 lineCol = (gold * outer * 1.05 + cyan * inner * 0.95 + gold * tick * 0.6) / max(outer + inner + tick, 0.001);
+      vec3 base = mix(vec3(0.012, 0.018, 0.045), gold, halo / max(halo + socket, 0.001));
+      col = mix(base, lineCol, line);
+      alpha = max(max(socket, halo), line);
+    } else {
+      // Ignited: radiant filled supernova core
+      float pulse = 0.85 + 0.15 * sin(uTime * 3.2 + seed);
+      float ring = exp(-pow((rn - 1.02) / 0.085, 2.0)) * 2.05 * pulse;
+      float ring2 = exp(-pow((rn - 1.42) / 0.08, 2.0)) * (0.65 + 0.35 * sin(ang * 8.0 + uTime * 2.4));
+      vec2 p45 = vec2(p.x - p.y, p.x + p.y) * 0.70710678;
+      float sMain = exp(-abs(p.y) * 20.0) * exp(-abs(p.x) * 1.8)
+                  + exp(-abs(p.x) * 20.0) * exp(-abs(p.y) * 1.8);
+      float sDiag = exp(-abs(p45.y) * 32.0) * exp(-abs(p45.x) * 3.2)
+                  + exp(-abs(p45.x) * 32.0) * exp(-abs(p45.y) * 3.2);
+      float core = exp(-rn * rn * 1.3) * 2.85;
+      float halo = exp(-rn * 0.48) * 0.95 * smoothstep(1.0, 0.18, r);
 
-    float rot45 = 0.70710678;
-    vec2 p45 = vec2(p.x - p.y, p.x + p.y) * rot45;
-    float sMain = exp(-abs(p.y) * mix(34.0, 20.0, ignited)) * exp(-abs(p.x) * mix(5.2, 1.8, ignited))
-                + exp(-abs(p.x) * mix(34.0, 20.0, ignited)) * exp(-abs(p.y) * mix(5.2, 1.8, ignited));
-    float sDiag = exp(-abs(p45.y) * 32.0) * exp(-abs(p45.x) * mix(8.5, 3.2, ignited))
-                + exp(-abs(p45.x) * 32.0) * exp(-abs(p45.y) * mix(8.5, 3.2, ignited));
-
-    float core = exp(-rn * rn * mix(3.6, 1.3, ignited)) * mix(1.20, 2.85, ignited);
-    float halo = exp(-rn * mix(0.92, 0.48, ignited)) * mix(0.30, 0.95, ignited) * smoothstep(1.0, 0.18, r);
-
-    vec3 dormantCol = vec3(0.48, 0.78, 1.0);
-    vec3 litCol = mix(vec3(1.0, 0.84, 0.38), vec3(0.28, 0.98, 0.82), 0.18 * sin(uTime * 2.0 + rn));
-    vec3 baseCol = mix(dormantCol, litCol, ignited);
-    vec3 hotCore = mix(vec3(0.86, 0.96, 1.0), vec3(1.0, 0.99, 0.90), ignited);
-
-    col = baseCol * (ring + ring2 + halo + sDiag * mix(0.38, 1.05, ignited))
-        + hotCore * (core + sMain * mix(0.60, 1.85, ignited));
-    alpha = clamp(ring + ring2 + halo + core + sMain + sDiag * 0.75, 0.0, 1.0);
+      vec3 baseCol = mix(vec3(1.0, 0.84, 0.38), vec3(0.28, 0.98, 0.82), 0.18 * sin(uTime * 2.0 + rn));
+      col = baseCol * (ring + ring2 + halo + sDiag * 1.05)
+          + vec3(1.0, 0.99, 0.90) * (core + sMain * 1.85);
+      alpha = clamp(ring + ring2 + halo + core + sMain + sDiag * 0.75, 0.0, 1.0);
+    }
   }
 
-  // ── 9: STARDUST MOTE / ACTIVE PROBE HEAD ─────────────────────────────────
+  // ── 9: STARDUST MOTE (ROTATING FACETED DIAMOND) ──────────────────────────
   else if (uKind == 9) {
-    float pulse = 0.84 + 0.16 * sin(uTime * 4.5 + seed);
-    float flare = exp(-abs(p.y) * 26.0) * exp(-abs(p.x) * 4.2)
-                + exp(-abs(p.x) * 26.0) * exp(-abs(p.y) * 4.2);
-    float core = exp(-rn * rn * 4.8) * 1.95 * pulse;
-    float halo = exp(-rn * 1.75) * 0.34 * smoothstep(1.0, 0.22, r);
-    col = uColorMid * (halo + flare * 0.82) + uColorCore * (core + flare * 0.95);
-    alpha = clamp(core + halo + flare, 0.0, 1.0);
+    float spin = uTime * 1.1 + seed;
+    // Turn a tall octahedron about its vertical axis: facets sweep past as it rotates
+    vec2 q = p / max(R, 0.001);
+    float h = abs(q.x) * 1.42 + abs(q.y);
+    float px = fwidth(h);
+    float body = smoothstep(1.0 + px, 1.0 - px, h);
+    float ridge = sin(spin) * 0.62 * (1.0 - abs(q.y));       // moving vertical edge
+    float leftFace = smoothstep(px, -px, q.x - ridge);
+    float faceL = 0.62 + 0.38 * sin(spin + 0.6);
+    float faceR = 0.62 + 0.38 * cos(spin - 0.4);
+    float shade = mix(faceR, faceL, leftFace) * (q.y < 0.0 ? 1.0 : 0.66);
+    float edge = smoothstep(0.14, 0.02, abs(h - 0.93)) + smoothstep(0.075, 0.01, abs(q.y)) * 0.55
+               + smoothstep(0.075, 0.01, abs(q.x - ridge)) * 0.45;
+    float glint = pow(max(0.0, sin(spin * 1.7)), 24.0) * exp(-dot(q - vec2(0.0, -0.45), q - vec2(0.0, -0.45)) * 9.0);
+    float halo = exp(-rn * 1.35) * 0.55 * smoothstep(1.0, 0.25, r);
+
+    vec3 gem = mix(uColorGlow * 0.55, uColorMid * 1.15, shade);
+    gem = mix(gem, uColorCore * 1.25, clamp(edge * 0.62 + glint, 0.0, 1.0));
+    col = mix(uColorGlow, gem, body);
+    alpha = max(halo, body * 0.96);
   }
 
   // ── 10: PROBE EMITTER ────────────────────────────────────────────────────
@@ -772,7 +808,8 @@ void main() {
     float magWave = pow(0.5 + 0.5 * sin(rn * 4.8 - uTime * 5.2), 4.0) * exp(-rn * 0.62) * smoothstep(1.0, 0.20, r);
 
     // Compact blazing neutron core (never blows out the jets!)
-    float core = exp(-rn * rn * 4.8) * (1.75 + 0.45 * pulseNorm);
+    float cells = smoothstep(0.26, 0.70, fbm(p / max(R, 0.001) * 4.6 + vec2(uTime * 0.5, -uTime * 0.35) + seed));
+    float core = exp(-rn * rn * 4.2) * (0.92 + 0.30 * pulseNorm) * (0.50 + 0.72 * cells);
     float innerGlow = exp(-rn * 1.45) * (0.48 + 0.20 * pulseNorm) * smoothstep(1.0, 0.18, r);
     float eqDark = smoothstep(0.04, 0.22, eqAcross);
 
@@ -780,7 +817,33 @@ void main() {
         + uColorMid * (eqRing * 1.25 + innerGlow * 1.1 + jetCore * 0.75)
         + uColorCore * (core + jetCore * 0.95);
     col *= (0.88 + 0.12 * eqDark);
+
+    // Neutron-star photosphere: convection cells stay legible under the jets
+    vec3 crust = mix(uColorMid * 0.55, uColorCore * 1.30, cells * (0.55 + 0.35 * pulseNorm));
+    float crustMask = smoothstep(0.64, 0.56, rn) * (1.0 - 0.75 * clamp(jetCore, 0.0, 1.0));
+    col = mix(col, crust, crustMask);
+    core = max(core, crustMask);
     alpha = clamp(jetSheath + jetCore + eqRing + breathRing * 0.8 + magWave * 0.65 + core + innerGlow, 0.0, 1.0);
+  }
+
+  // ── 12: ACTIVE PROBE HEAD (DIRECTIONAL PLASMA COMET) ─────────────────────
+  else if (uKind == 12) {
+    vec2 dir = vec2(cos(uParams.w), sin(uParams.w));
+    float lx = dot(p, dir) / max(R, 0.001);                  // + ahead, - behind
+    float ly = dot(p, vec2(-dir.y, dir.x)) / max(R, 0.001);
+    // Teardrop: pointed spearhead in front, long tapering tail behind
+    float w = lx > 0.0 ? 0.62 * sqrt(max(0.0, 1.0 - lx / 1.25)) : 0.62 * exp(lx * 0.62);
+    float across = abs(ly) / max(w, 0.02);
+    float len = lx > 0.0 ? smoothstep(1.28, 1.02, lx) : exp(lx * 0.55) * smoothstep(-4.3, -2.6, lx);
+    float sheath = exp(-across * across * 1.6) * len;
+    float spear = exp(-across * across * 7.0) * len * (lx > 0.0 ? 1.0 : exp(lx * 0.8));
+    // Thin cyan bow shock riding just ahead of the head
+    float bowD = (length(vec2(lx + 0.35, ly)) - 1.95) / 0.13;
+    float bow = exp(-(bowD * bowD)) * smoothstep(0.55, 1.5, lx);
+    float halo = exp(-rn * 0.95) * 0.30 * smoothstep(1.0, 0.25, r);
+
+    col = uColorMid * sheath * 1.15 + uColorCore * spear * 1.7 + uColorGlow * (bow * 0.85 + halo);
+    alpha = clamp(sheath + spear + bow * 0.7 + halo, 0.0, 1.0);
   }
 
   fragColor = vec4(col, clamp(alpha, 0.0, 1.0));
@@ -915,7 +978,10 @@ uniform float uThreshold;
 void main() {
   vec3 c = texture(uScene, vUv).rgb;
   float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  float soft = max(lum - uThreshold, 0.0) / max(lum, 0.0001);
+  // Quadratic knee: highlights roll into bloom instead of popping at the threshold
+  const float KNEE = 0.20;
+  float k = clamp(lum - uThreshold + KNEE, 0.0, 2.0 * KNEE);
+  float soft = max(k * k / (4.0 * KNEE), lum - uThreshold) / max(lum, 0.0001);
   vec3 bright = c * clamp(soft * 1.40, 0.0, 2.8);
   fragColor = vec4(bright, 1.0);
 }

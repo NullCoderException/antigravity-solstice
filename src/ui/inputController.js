@@ -4,16 +4,20 @@
  * Handles:
  *  - Drag-to-aim launch handles (smooth angle + velocity sculpting)
  *  - Drag-to-move Gravity Wells, Antigravity Repulsors, Phase Mirrors, Pulsars & Sandbox nodes
- *  - Scroll-to-tune mass directly over movable nodes, rotate Phase Mirrors on scroll, or zoom camera
+ *  - Drag the mass-ring knob (mouse & touch) or scroll-to-tune mass directly over movable nodes, rotate Phase Mirrors on scroll, or zoom camera
  *  - Click-to-place inventory / sandbox tools (including Pulsars, Phase Mirrors, Wormholes & Orbiting Planets)
  *  - Undo / Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`), Cinema Mode (`H`), Continuous Flow (`L`)
  */
 
 import {
   BODY_TYPES,
+  MASS_RING,
   PHYSICS,
   getAimHandleLengthPx,
   getAimHandleScreenPos,
+  getMassBounds,
+  getMassKnob,
+  hasMassRing,
   solveAimFromWorldPoint,
 } from '../sim/constants.js';
 import { computeCircularOrbitVelocity } from '../sim/physics.js';
@@ -100,6 +104,8 @@ export class InputController {
     this._didMutateDuringDrag = false;
     this._lastValidDragPos = null;
     this._dragWasInvalid = false;
+    this._activePointerId = null; // one pointer drives a drag; extra touches are ignored
+    this._pointerType = 'mouse';
 
     this._bindEvents();
   }
@@ -128,10 +134,12 @@ export class InputController {
     this.canvas.addEventListener('pointerdown', (e) => this._onPointerDown(e));
     window.addEventListener('pointermove', (e) => this._onPointerMove(e));
     window.addEventListener('pointerup', (e) => this._onPointerUp(e));
+    window.addEventListener('pointercancel', (e) => this._onPointerUp(e));
     this.canvas.addEventListener('wheel', (e) => this._onWheel(e), { passive: false });
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      this._onRightClick(e);
+      // A touch long-press also raises `contextmenu`; it must never delete a node mid-drag
+      if (this._pointerType !== 'touch') this._onRightClick(e);
     });
     window.addEventListener('keydown', (e) => this._onKeyDown(e));
   }
@@ -156,7 +164,20 @@ export class InputController {
       }
     }
 
-    // 2. Movable Bodies
+    // 2. Mass-ring knob (only where it is drawn: on the selected or hovered node)
+    const { selectedId, hoveredId } = this.app.uiState;
+    const knobHitR = this._pointerType === 'touch' ? 24 : 13;
+    for (const b of world.bodies) {
+      if ((b.id !== selectedId && b.id !== hoveredId) || !hasMassRing(b)) continue;
+      const s = this.worldToScreen(b.x, b.y);
+      const rect = this.canvas.getBoundingClientRect();
+      const knob = getMassKnob(b, this.app.camera.zoom, isSandbox);
+      if (Math.hypot(sx - rect.left - s.x - knob.dx, sy - rect.top - s.y - knob.dy) <= knobHitR) {
+        return { kind: 'mass', target: b };
+      }
+    }
+
+    // 3. Movable Bodies
     for (let i = world.bodies.length - 1; i >= 0; i--) {
       const b = world.bodies[i];
       const hitR = Math.max(b.radius + 10, 26);
@@ -168,7 +189,7 @@ export class InputController {
       }
     }
 
-    // 3. Phase Mirrors, Wormholes, Splitters, Gates, Beacons
+    // 4. Phase Mirrors, Wormholes, Splitters, Gates, Beacons
     for (const m of (world.mirrors || [])) {
       const perpX = -Math.sin(m.angle);
       const perpY = Math.cos(m.angle);
@@ -177,7 +198,7 @@ export class InputController {
       const along = Math.abs(dx * perpX + dy * perpY);
       const across = Math.abs(dx * Math.cos(m.angle) + dy * Math.sin(m.angle));
       if (along <= m.halfWidth + 8 && across <= 16) {
-        if (m.movable || isSandbox) return { kind: 'mirror', target: m };
+        return { kind: (m.movable || isSandbox) ? 'mirror' : 'readonly', target: m };
       }
     }
 
@@ -194,6 +215,14 @@ export class InputController {
       for (const bc of world.beacons) {
         if (Math.hypot(wx - bc.x, wy - bc.y) <= bc.radius + 10) return { kind: 'beacon', target: bc };
       }
+    } else {
+      // Fixed puzzle pieces: hover only, to reveal their label
+      for (const o of [...world.wormholes, ...world.splitters]) {
+        if (Math.hypot(wx - o.x, wy - o.y) <= o.radius + 6) return { kind: 'readonly', target: o };
+      }
+      for (const g of world.gates) {
+        if (Math.hypot(wx - g.x, wy - g.y) <= g.halfWidth * 0.75) return { kind: 'readonly', target: g };
+      }
     }
 
     return null;
@@ -201,6 +230,9 @@ export class InputController {
 
   _onPointerDown(e) {
     if (this.app.uiState.titleOpen) return;
+    if (this._activePointerId !== null && this._activePointerId !== e.pointerId) return;
+    this._activePointerId = e.pointerId;
+    this._pointerType = e.pointerType || 'mouse';
     this.app.audio.unlock();
     this.canvas.setPointerCapture(e.pointerId);
 
@@ -236,7 +268,7 @@ export class InputController {
     }
 
     const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
-    if (!hit) {
+    if (!hit || hit.kind === 'readonly') {
       this.app.selectEntity(null);
       this.dragMode = 'pan';
       this.panStartScreen = { x: e.clientX, y: e.clientY };
@@ -265,6 +297,17 @@ export class InputController {
       return;
     }
 
+    if (hit.kind === 'mass') {
+      this.dragMode = 'mass';
+      this.dragTarget = hit.target;
+      this._undoPushedForDrag = false;
+      this._massBounds = getMassBounds(hit.target, this.app.world.mode === 'sandbox');
+      this._massPolar = this._polarFrom(hit.target, e);
+      this.app.uiState.massDragId = hit.target.id;
+      this.app.selectEntity(hit.target, 'body');
+      return;
+    }
+
     this.dragMode = hit.kind;
     this.dragTarget = hit.target;
     this.dragOffsetX = hit.target.x - w.x;
@@ -278,8 +321,44 @@ export class InputController {
     this.app.audio.playUiTick(540);
   }
 
+  /** Pointer position relative to an entity, in screen-space polar coordinates */
+  _polarFrom(ent, e) {
+    const rect = this.canvas.getBoundingClientRect();
+    const s = this.worldToScreen(ent.x, ent.y);
+    const dx = e.clientX - rect.left - s.x;
+    const dy = e.clientY - rect.top - s.y;
+    return { r: Math.hypot(dx, dy), a: Math.atan2(dy, dx) };
+  }
+
+  /** Mass knob: turning around the ring and pulling away from the centre both add mass */
+  _updateMassDrag(e) {
+    const b = this.dragTarget;
+    const cur = this._polarFrom(b, e);
+    const prev = this._massPolar;
+    this._massPolar = cur;
+    let dA = cur.a - prev.a;
+    if (dA > Math.PI) dA -= Math.PI * 2;
+    else if (dA < -Math.PI) dA += Math.PI * 2;
+    if (cur.r < 14) dA = 0; // angle is meaningless right on top of the node
+    const { lo, hi } = this._massBounds;
+    const dNorm = dA / MASS_RING.SWEEP + (cur.r - prev.r) / MASS_RING.RADIAL_SPAN_PX;
+    const next = Math.max(lo, Math.min(hi, Math.abs(b.mass) + dNorm * (hi - lo)));
+    if (next === Math.abs(b.mass)) return;
+    if (!this._undoPushedForDrag) {
+      this.app.pushUndoSnapshot();
+      this._undoPushedForDrag = true;
+    }
+    if (Math.floor(next * 5) !== Math.floor(Math.abs(b.mass) * 5)) {
+      this.app.audio.playUiTick(b.mass < 0 ? 780 : 520);
+    }
+    b.mass = Math.sign(b.mass) * next;
+    b.currentMass = b.mass;
+    this.app.onWorldEdited();
+  }
+
   _onPointerMove(e) {
     if (this.app.uiState.titleOpen) return;
+    if (this._activePointerId !== null && this._activePointerId !== e.pointerId) return;
     const w = this.screenToWorld(e.clientX, e.clientY);
     this.pointerWorld = w;
     this.pointerScreen = { x: e.clientX, y: e.clientY };
@@ -300,6 +379,11 @@ export class InputController {
         this._undoPushedForDrag = true;
       }
       this._updateAim(w.x + (this.aimGrabOffsetX || 0), w.y + (this.aimGrabOffsetY || 0));
+      return;
+    }
+
+    if (this.dragMode === 'mass' && this.dragTarget) {
+      this._updateMassDrag(e);
       return;
     }
 
@@ -362,18 +446,30 @@ export class InputController {
       this.app.uiState.placementPreview = null;
     }
 
-    const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
+    // Moves over HUD chrome bubble up to window too: they never hover the cosmos underneath
+    const hit = e.target === this.canvas ? this._hitTest(w.x, w.y, e.clientX, e.clientY) : null;
     this.app.uiState.hoveredId = hit ? hit.target.id : null;
-    if (hit && hit.kind !== 'body_readonly') {
+    if (hit && hit.kind !== 'body_readonly' && hit.kind !== 'readonly') {
       this.canvas.style.cursor = hit.kind === 'aim' ? 'crosshair' : 'grab';
     } else {
       this.canvas.style.cursor = 'default';
     }
   }
 
-  _onPointerUp() {
+  _onPointerUp(e) {
+    if (this._activePointerId !== null && this._activePointerId !== e.pointerId) return;
+    this._activePointerId = null;
+    if (e.pointerType === 'touch') {
+      this.app.uiState.hoveredId = null; // fingers do not hover
+      this.app.uiState.placementPreview = null;
+    }
+    if (this.dragMode === 'mass') {
+      this.app.uiState.massDragId = null;
+      this.app.hud.syncInspector();
+    }
     if (this.dragMode === 'aim') {
       this.app.uiState.aimingEmitterId = null;
+      this.app.hud.syncInspector();
     }
     if (this.dragMode === 'body' && this._dragWasInvalid && this.dragTarget && this._lastValidDragPos) {
       this.dragTarget.x = this._lastValidDragPos.x;
@@ -407,9 +503,11 @@ export class InputController {
     e.preventDefault();
     const w = this.screenToWorld(e.clientX, e.clientY);
     const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
+    if (hit?.kind === 'mass') hit.kind = 'body';
 
     // Scroll directly over a movable Mirror to rotate it!
     if (hit && hit.kind === 'mirror' && (hit.target.movable || this.app.world.mode === 'sandbox')) {
+      this.app.pushCoalescedUndo(`wheel:${hit.target.id}`);
       hit.target.angle += (e.deltaY > 0 ? 0.08 : -0.08);
       this.app.audio.playUiTick(720);
       this.app.onWorldEdited();
@@ -422,11 +520,13 @@ export class InputController {
         (hit.target.movable || this.app.world.mode === 'sandbox')) {
       const b = hit.target;
       const delta = e.deltaY > 0 ? -0.2 : 0.2;
+      this.app.pushCoalescedUndo(`wheel:${b.id}`);
       if (b.mass < 0) {
         b.mass = Math.max(b.minMass ?? -5.5, Math.min(b.maxMass ?? -0.4, b.mass - delta));
       } else {
         b.mass = Math.max(b.minMass ?? 0.4, Math.min(b.maxMass ?? 6.5, b.mass + delta));
       }
+      b.currentMass = b.mass;
       this.app.audio.playUiTick(b.mass < 0 ? 780 : 520);
       this.app.onWorldEdited();
       this.app.hud.syncInspector();
@@ -437,7 +537,7 @@ export class InputController {
     const cam = this.app.cameraTarget;
     const before = this.screenToWorld(e.clientX, e.clientY);
     const factor = e.deltaY < 0 ? 1.11 : 1 / 1.11;
-    cam.zoom = Math.max(0.32, Math.min(3.2, cam.zoom * factor));
+    cam.zoom = Math.max(0.26, Math.min(3.2, cam.zoom * factor));
     this.app.camera.zoom = cam.zoom;
     const after = this.screenToWorld(e.clientX, e.clientY);
     cam.x += before.x - after.x;
@@ -455,6 +555,7 @@ export class InputController {
     }
     const w = this.screenToWorld(e.clientX, e.clientY);
     const hit = this._hitTest(w.x, w.y, e.clientX, e.clientY);
+    if (hit?.kind === 'mass') hit.kind = 'body';
     if (hit && canDeleteWorldEntity(this.app.world, hit.target, hit.kind)) {
       this.app.pushUndoSnapshot();
       this.app.deleteEntity(hit.target, hit.kind);
@@ -660,8 +761,25 @@ export class InputController {
     this.app.onWorldEdited();
   }
 
+  /** Make the edit undoable and show the θ / v readout for a moment */
+  _noteKeyboardAim() {
+    this.app.pushCoalescedUndo('keyboard-aim');
+    this.app.uiState.aimReadoutUntil = performance.now() + 1200;
+  }
+
   _onKeyDown(e) {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) {
+      if (e.key === 'Escape') {
+        e.target.blur();
+        this.app.hud.closeModals();
+        this.app.hud.toggleDrawer(false);
+      }
+      return;
+    }
+
+    // The Map & Mode Sheet holds the simulation: only Esc (close) and native focus keys apply
+    if (this.app.uiState.sheetOpen) {
+      if (e.key === 'Escape') this.app.hud.closeModals();
       return;
     }
 
@@ -717,6 +835,7 @@ export class InputController {
       this.pendingWormholeFirst = null;
       this.app.setActiveTool('select');
       this.app.hud.closeModals();
+      this.app.hud.toggleDrawer(false);
     } else if ((key === 'delete' || key === 'backspace') && this.app.uiState.selectedEntity) {
       const ent = this.app.uiState.selectedEntity;
       const kind = this.app.uiState.selectedKind;
@@ -728,14 +847,18 @@ export class InputController {
       const em = this.app.world.emitters[0];
       if (!em) return;
       const step = e.shiftKey ? 0.004 : 0.022;
+      this._noteKeyboardAim();
       em.angle += (key === 'arrowleft' ? -step : step);
       this.app.onWorldEdited();
+      if (this.app.uiState.selectedEntity === em) this.app.hud.syncInspector();
     } else if (key === 'arrowup' || key === 'arrowdown') {
       const em = this.app.world.emitters[0];
       if (!em) return;
       const step = e.shiftKey ? 2 : 10;
+      this._noteKeyboardAim();
       em.speed = Math.max(em.minSpeed, Math.min(em.maxSpeed, em.speed + (key === 'arrowup' ? step : -step)));
       this.app.onWorldEdited();
+      if (this.app.uiState.selectedEntity === em) this.app.hud.syncInspector();
     } else if (key === '?') {
       this.app.hud.toggleHelpModal();
     }
