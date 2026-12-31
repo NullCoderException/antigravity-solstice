@@ -1,5 +1,5 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Main Application Orchestrator (v2.4 Sculptural Flow Edition)
+ * ANTIGRAVITY: SOLSTICE — Main Application Orchestrator (v2.5 Harmonic Focus Edition)
  *
  * Ties together:
  *  - Symplectic 4th-order Yoshida physics (120 Hz fixed-step + decaying flow chains & near-miss telemetry)
@@ -27,6 +27,7 @@ import {
   launchFromEmitter,
   stepWorld,
   predictTrajectory,
+  analyzeHarmonicFocus,
 } from './sim/physics.js';
 import { CAMPAIGN_LEVELS, SANDBOX_PRESETS, decodeLevelCode } from './sim/levels.js';
 import {
@@ -68,6 +69,7 @@ class SolsticeApp {
       psychedelia: 1.05,
       quality: 'ultra',
       flowPulse: true,
+      harmonicFocus: true,
       stargazer: false, // short-preview challenge
       unlockAll: false, // live soft-gate override for Acts II & III
       reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || false,
@@ -90,6 +92,7 @@ class SolsticeApp {
     this.webgl.reducedMotion = Boolean(this.settings.reducedMotion);
     this.webgl.setQuality(this.settings.quality || 'ultra');
     this.audio.flowPulseEnabled = this.settings.flowPulse !== false;
+    this.audio.setHarmonicFocusEnabled(this.settings.harmonicFocus !== false);
 
     this.uiState = {
       titleOpen: true,
@@ -107,6 +110,7 @@ class SolsticeApp {
       sheetOpen: false, // Constellation Map & Mode Sheet holds the simulation
       aimReadoutUntil: 0, // ms timestamp: keep θ / v visible after keyboard aiming
       stargazer: false,
+      harmonicFocus: 0,
     };
 
     this._undoStack = [];
@@ -115,6 +119,13 @@ class SolsticeApp {
     this._victoryTimer = null;
     this._prediction = null;
     this._predictionDirty = true;
+    this._harmonicFocusState = null;
+    this._harmonicVisualLevel = 0;
+    this._sculptActivity = 0;
+    this._sculptHoldTimer = 0;
+    this._focusCurrentlyAligned = new Set();
+    this._focusSeededForWorld = false;
+    this._focusLastStargazer = Boolean(this.settings.stargazer);
     this._accumulator = 0;
     this._lastFrameTime = performance.now();
     this._elapsed = 0;
@@ -124,6 +135,13 @@ class SolsticeApp {
     document.addEventListener('visibilitychange', () => {
       this._slowFrameStreak = 0;
       this._frameWarmup = 15;
+      if (document.hidden) {
+        this._sculptHoldTimer = 0;
+        this._sculptActivity = 0;
+        this._harmonicVisualLevel = 0;
+        this.uiState.harmonicFocus = 0;
+        this.audio.silenceHarmonicFocus();
+      }
     });
 
     // Boot directly into the live Solstice Star cosmic mandala behind the title card!
@@ -155,7 +173,14 @@ class SolsticeApp {
         getActUnlockState,
         isSectorUnlocked,
       },
-      physics: { createWorldFromConfig, resetFlight, launchFromEmitter, stepWorld, predictTrajectory },
+      physics: {
+        createWorldFromConfig,
+        resetFlight,
+        launchFromEmitter,
+        stepWorld,
+        predictTrajectory,
+        analyzeHarmonicFocus,
+      },
     };
 
     requestAnimationFrame((now) => this._loop(now));
@@ -273,6 +298,13 @@ class SolsticeApp {
       this.webgl.setQuality(partial.quality);
     }
     if (partial.flowPulse !== undefined) this.audio.flowPulseEnabled = Boolean(partial.flowPulse);
+    if (partial.harmonicFocus !== undefined) {
+      this.audio.setHarmonicFocusEnabled(partial.harmonicFocus !== false);
+      if (partial.harmonicFocus === false) {
+        this._sculptHoldTimer = 0;
+        this._sculptActivity = 0;
+      }
+    }
     if (partial.reducedMotion !== undefined) this.webgl.reducedMotion = Boolean(partial.reducedMotion);
     this._saveJSON(STORAGE_KEYS.SETTINGS, this.settings);
     this.hud.syncAll();
@@ -364,6 +396,8 @@ class SolsticeApp {
     snap.emitters.forEach((se, idx) => {
       if (w.emitters[idx]) Object.assign(w.emitters[idx], se);
     });
+    this._sculptHoldTimer = 0;
+    this._focusSeededForWorld = false;
     this.selectEntity(null);
     this.onWorldEdited();
     this.hud.syncAll();
@@ -471,6 +505,12 @@ class SolsticeApp {
       this.audio.playHyperspaceWarp();
     }
     this._predictionDirty = true;
+    this._sculptHoldTimer = 0;
+    this._sculptActivity = 0;
+    this._harmonicVisualLevel = 0;
+    this._harmonicFocusState = null;
+    this._focusCurrentlyAligned.clear();
+    this._focusSeededForWorld = false;
     this.hud.closeModals();
     this.hud.syncAll();
     this.hud.onWorldLoaded();
@@ -643,6 +683,20 @@ class SolsticeApp {
     return true;
   }
 
+  /** Mark active player aiming/sculpting to swell the Harmonic Focus additive chord envelope */
+  _noteSculptActivity() {
+    this.audio.unlock();
+    if (
+      this.uiState.titleOpen ||
+      this.uiState.sheetOpen ||
+      this.settings.harmonicFocus === false ||
+      this.world?.status !== 'ready'
+    ) {
+      return;
+    }
+    this._sculptHoldTimer = 0.65;
+  }
+
   onWorldEdited() {
     this._cancelAutoRewind();
     this.world.nearMissMarker = null;
@@ -658,6 +712,8 @@ class SolsticeApp {
   triggerLaunch() {
     this._cancelAutoRewind();
     this._cancelVictoryTimer();
+    this._sculptHoldTimer = 0;
+    this._sculptActivity = 0;
     this.audio.unlock();
     this.audio.cancelScheduledEvents();
     this.hud.hideHint(); // coach-marks bow out at launch
@@ -697,6 +753,9 @@ class SolsticeApp {
     resetFlight(this.world, true);
     this.webgl.clearParticles();
     this._predictionDirty = true;
+    this._sculptHoldTimer = 0;
+    this._focusCurrentlyAligned.clear();
+    this._focusSeededForWorld = false;
     this.hud.closeModals();
     this.hud.syncAll();
   }
@@ -1303,11 +1362,30 @@ class SolsticeApp {
       Boolean(this.world.continuousFlow) ||
       ((this.world.liveOrbit || this.world.mode === 'sandbox') && hasTimeVaryingField);
 
+    let predictionUpdated = false;
     if (shouldShowPred && (this._predictionDirty || needsContinuousPred)) {
       // `track` keeps the lead probe's full path (its on-screen trail drops the oldest samples)
       this._prediction = predictTrajectory(this.world, PHYSICS.PREDICT_STEPS, { track: true });
       this._predictionDirty = false;
+      predictionUpdated = true;
     }
+
+    const stargazerChanged = this._focusLastStargazer !== this.uiState.stargazer;
+    if (stargazerChanged) {
+      this._focusLastStargazer = this.uiState.stargazer;
+      this._focusCurrentlyAligned.clear();
+      this._focusSeededForWorld = false;
+    }
+
+    if (shouldShowPred && this._prediction && (predictionUpdated || stargazerChanged || !this._harmonicFocusState)) {
+      this._harmonicFocusState = analyzeHarmonicFocus(this.world, this._prediction, {
+        stargazer: this.uiState.stargazer,
+      });
+    } else if (!shouldShowPred) {
+      this._harmonicFocusState = null;
+    }
+
+    this._updateHarmonicFocusFrame(rawDt);
 
     // Read real-time Web Audio FFT bands & drive WebGL2 synesthesia!
     const audioMetrics = this.audio.getAudioMetrics(this._elapsed);
@@ -1324,9 +1402,111 @@ class SolsticeApp {
 
     // Render WebGL2 HDR multi-pass cosmos + Retina 2D Telemetry Overlay
     this.webgl.render(this.world, this.camera, this._elapsed);
-    this.overlay.render(this.world, this.camera, this._prediction, this.uiState, this._elapsed);
+    this.overlay.render(
+      this.world,
+      this.camera,
+      this._prediction,
+      this.uiState,
+      this._elapsed,
+      this._harmonicVisualLevel
+    );
 
     requestAnimationFrame((t) => this._loop(t));
+  }
+
+  /**
+   * Drive the active-sculpting Harmonic Focus chord envelope, crossing wind-chimes,
+   * and continuous visual resonance halo without any binary win spoilers.
+   */
+  _updateHarmonicFocusFrame(rawDt) {
+    const w = this.world;
+    const focus = this._harmonicFocusState;
+    const hasTargets =
+      (w.motes && w.motes.length > 0) ||
+      (w.beacons && w.beacons.length > 0) ||
+      (w.gates && w.gates.some(g => g.required)) ||
+      (w.mirrors && w.mirrors.some(m => m.required));
+
+    const focusAllowed =
+      !this.uiState.titleOpen &&
+      !this.uiState.sheetOpen &&
+      this.settings.harmonicFocus !== false &&
+      w.status === 'ready' &&
+      hasTargets &&
+      Boolean(focus);
+    const audioAllowed = focusAllowed && !this.audio.muted;
+
+    // Keep the chord gently sustained while holding a stationary aim / node / mass drag
+    const holdingDrag =
+      this.uiState.aimingEmitterId != null ||
+      this.uiState.massDragId != null ||
+      Boolean(this.input?.dragTarget);
+    if (focusAllowed && holdingDrag) {
+      this._sculptHoldTimer = Math.max(this._sculptHoldTimer, 0.65);
+    }
+
+    if (focus) {
+      if (!this._focusSeededForWorld) {
+        this._focusCurrentlyAligned.clear();
+        for (const id of focus.alignedIds) {
+          this._focusCurrentlyAligned.add(id);
+        }
+        this._focusSeededForWorld = true;
+      } else {
+        const activelySculpting = audioAllowed && this._sculptHoldTimer > 0;
+        let alignedMoteOrdinal = 0;
+        for (let i = 0; i < focus.moteProximities.length; i++) {
+          const mp = focus.moteProximities[i];
+          if (mp.aligned) {
+            if (!this._focusCurrentlyAligned.has(mp.id)) {
+              this._focusCurrentlyAligned.add(mp.id);
+              if (activelySculpting) {
+                const slot = Math.min(2, alignedMoteOrdinal);
+                this.audio.playHarmonicLockBloom(slot, this._worldPan(mp.x ?? 0), mp.id);
+              }
+            }
+            alignedMoteOrdinal += 1;
+          } else if (mp.level < 0.74) {
+            this._focusCurrentlyAligned.delete(mp.id);
+          }
+        }
+        for (let i = 0; i < focus.mechanicProximities.length; i++) {
+          const gp = focus.mechanicProximities[i];
+          if (gp.aligned) {
+            if (!this._focusCurrentlyAligned.has(gp.id)) {
+              this._focusCurrentlyAligned.add(gp.id);
+              if (activelySculpting) {
+                this.audio.playHarmonicLockBloom(3, this._worldPan(gp.x ?? 0), gp.id);
+              }
+            }
+          } else if (gp.level < 0.74) {
+            this._focusCurrentlyAligned.delete(gp.id);
+          }
+        }
+      }
+    }
+
+    if (!focusAllowed) {
+      this._sculptHoldTimer = 0;
+      this._sculptActivity *= Math.exp(-rawDt / 0.065);
+      if (this._sculptActivity < 0.002) this._sculptActivity = 0;
+    } else if (this._sculptHoldTimer > 0) {
+      this._sculptHoldTimer = Math.max(0, this._sculptHoldTimer - rawDt);
+      // ~80 ms attack ramp
+      this._sculptActivity += (1 - this._sculptActivity) * (1 - Math.exp(-rawDt / 0.08));
+    } else {
+      // ~0.55 s velvet release back into ambient pad after 0.65 s hold
+      this._sculptActivity *= Math.exp(-rawDt / 0.22);
+      if (this._sculptActivity < 0.002) this._sculptActivity = 0;
+    }
+
+    const effectiveActivity = focusAllowed ? this._sculptActivity : 0;
+    this.audio.updateHarmonicFocus(focus, audioAllowed ? effectiveActivity : 0);
+
+    const visualTarget = focusAllowed && focus ? focus.chordStrength * effectiveActivity : 0;
+    this._harmonicVisualLevel += (visualTarget - this._harmonicVisualLevel) * (1 - Math.exp(-rawDt / 0.09));
+    if (this._harmonicVisualLevel < 0.001) this._harmonicVisualLevel = 0;
+    this.uiState.harmonicFocus = this._harmonicVisualLevel;
   }
 }
 

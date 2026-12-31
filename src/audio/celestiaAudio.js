@@ -1,9 +1,10 @@
 /**
- * ANTIGRAVITY: SOLSTICE — Celestia Synesthetic Procedural Audio Engine (v2.4)
+ * ANTIGRAVITY: SOLSTICE — Celestia Synesthetic Procedural Audio Engine (v2.5)
  *
  * 100% real-time Web Audio API synthesis (zero external audio files):
  *  - Drift-free ctx.currentTime lookahead scheduler (25 ms tick, 100 ms lookahead @ 108 BPM)
  *  - Smooth 16th-note beat-grid quantization (<= 70 ms max latency) for harmonic cascades
+ *  - Always-consonant 5-voice Harmonic Focus additive chord synth & low-pass filter bloom
  *  - Cancellable scheduled chord voices & timers on sector switch, reset, or mute
  *  - Real-time FFT AnalyserNode piping Bass/Mid/High envelopes into WebGL2 shaders
  *  - Tempo-synced Stereo Ping-Pong Delay + 3.4s Shimmer Hall Convolution Reverb
@@ -20,36 +21,48 @@ const SCHEDULER_MS = 25;
 const LOOKAHEAD_SEC = 0.10;      // 100 ms Web Audio schedule window
 const MAX_QUANTIZE_DELAY = 0.070; // 70 ms tactile quantization cap
 
+const FOCUS_SMOOTH_TAU = 0.075;          // 75 ms silky bowed-glass smoothing
+const FOCUS_FILTER_MIN_HZ = 480;         // warm velvet closed cutoff
+const FOCUS_FILTER_MAX_HZ = 2600;        // luminous airy open cutoff
+const FOCUS_GLOBAL_COOLDOWN_SEC = 0.055; // >= 55 ms harp-glissando spacing
+const FOCUS_TARGET_COOLDOWN_SEC = 0.085; // >= 85 ms per-target anti-chatter
+
 const SCALES = {
   solstice: {
     name: 'Solstice Lydian',
     notes: [261.63, 293.66, 329.63, 369.99, 392.00, 440.00, 493.88, 523.25, 587.33, 659.25, 739.99, 783.99],
     drone: [130.81, 196.00, 246.94, 329.63], // C3, G3, B3, E4 (lush Lydian maj7)
+    focus: [0, 2, 4, 5, 7], // C4, E4, G4, A4, C5 (pure consonant C6 + octave, zero semitones)
   },
   winter: {
     name: 'Winter Pentatonic',
     notes: [293.66, 329.63, 392.00, 440.00, 493.88, 587.33, 659.25, 783.99, 880.00, 987.77, 1174.66],
     drone: [146.83, 220.00, 293.66, 440.00], // D3, A3, D4, A4
+    focus: [0, 2, 3, 6, 5], // D4, G4, A4, E5, D5 (open Dsus4(add9) + octave)
   },
   kepler: {
     name: 'Kepler Minor',
     notes: [220.00, 246.94, 261.63, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25, 659.25, 783.99],
     drone: [110.00, 164.81, 220.00, 261.63], // A2, E3, A3, C4
+    focus: [0, 2, 3, 5, 6], // A3, C4, E4, G4, A4 (pure Am7 + octave)
   },
   dorian: {
     name: 'Cosmic Dorian',
     notes: [293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25, 587.33, 659.25, 698.46, 880.00],
     drone: [146.83, 220.00, 261.63, 329.63], // D3, A3, C4, E4
+    focus: [0, 2, 4, 6, 7], // D4, F4, A4, C5, D5 (pure Dm7 + octave)
   },
   hirajoshi: {
     name: 'Nebula Hirajoshi',
     notes: [261.63, 293.66, 311.13, 392.00, 415.30, 523.25, 587.33, 622.25, 783.99, 830.61, 1046.50],
     drone: [130.81, 196.00, 261.63, 311.13], // C3, G3, C4, Eb4 (hypnotic mystical)
+    focus: [0, 2, 3, 6, 5], // C4, Eb4, G4, D5, C5 (pure Cm(add9) + octave, zero tritone)
   },
   astral: {
     name: 'Astral Mixolydian',
     notes: [246.94, 277.18, 311.13, 329.63, 369.99, 415.30, 440.00, 493.88, 554.37, 622.25, 739.99],
     drone: [123.47, 185.00, 220.00, 311.13], // B2, F#3, A3, D#4
+    focus: [0, 2, 4, 5, 7], // B3, D#4, F#4, G#4, B4 (warm B6 + octave, zero tritone)
   },
 };
 
@@ -84,8 +97,18 @@ export class CelestiaAudio {
     this._flowEnergy = 0;
     this._activeProbes = 0;
     this.flowPulseEnabled = true;
+    this.harmonicFocusEnabled = true;
 
-    // Cancellable scheduled chord sequences (victory / warp / fail)
+    // Permanent 5-voice always-consonant Harmonic Focus additive chord bus (zero-GC, zero-detune)
+    this._focusVoices = [];
+    this._focusFilter = null;
+    this._focusMasterGain = null;
+    this._lastFocusMasterTarget = -1;
+    this._lastFocusCutoffTarget = -1;
+    this._lastFocusBloomTime = -Infinity;
+    this._focusTargetBloomTimes = new Map();
+
+    // Cancellable scheduled chord sequences (victory / warp / fail / focus blooms)
     this._scheduledTimers = new Set();
     this._scheduledVoices = new Set();
     this._sequenceToken = 0;
@@ -109,7 +132,8 @@ export class CelestiaAudio {
       }
       return;
     }
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const host = typeof window !== 'undefined' ? window : globalThis;
+    const AudioCtx = host.AudioContext || host.webkitAudioContext;
     if (!AudioCtx) return;
 
     try {
@@ -154,6 +178,7 @@ export class CelestiaAudio {
 
       this._startAmbientDrone();
       this._startFlightVoice();
+      this._startHarmonicFocusVoices();
       this._startFlowPulseClock();
       this.initialized = true;
     } catch {
@@ -307,6 +332,238 @@ export class CelestiaAudio {
     this._flightGain = gain;
   }
 
+  /** Exact consonant chord frequencies [root, 3rd/4th, 5th, 6th/7th/9th, octave] from SCALES[key].notes */
+  _getFocusVoiceFreqs(scaleKey = this.scaleKey) {
+    const entry = SCALES[scaleKey] || SCALES.solstice;
+    const notes = entry.notes;
+    const indices = entry.focus || [0, 2, 4, 6, 7];
+    return indices.map(idx => notes[Math.min(notes.length - 1, Math.max(0, idx))]);
+  }
+
+  /**
+   * Permanent 5-voice zero-GC, zero-detune additive Harmonic Focus synthesizer.
+   * All voices route through a dedicated warmth low-pass filter (480 Hz -> 2600 Hz)
+   * into stereo dry + shimmer hall reverb + subtle ping-pong delay.
+   */
+  _startHarmonicFocusVoices() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = FOCUS_FILTER_MIN_HZ;
+    filter.Q.value = 0.85;
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = 0;
+
+    const wetSend = ctx.createGain();
+    wetSend.gain.value = 0.76;
+
+    filter.connect(masterGain);
+    masterGain.connect(this.dryGain);
+    masterGain.connect(wetSend);
+    wetSend.connect(this.reverb);
+    if (this.delaySend) {
+      const dlySend = ctx.createGain();
+      dlySend.gain.value = 0.22;
+      masterGain.connect(dlySend);
+      dlySend.connect(this.delaySend);
+    }
+
+    this._focusFilter = filter;
+    this._focusMasterGain = masterGain;
+    this._lastFocusMasterTarget = 0;
+    this._lastFocusCutoffTarget = FOCUS_FILTER_MIN_HZ;
+    this._focusVoices = [];
+
+    // Peak gains sum to 0.150 (<= 0.16 max chord ceiling) for velvet, non-fatiguing balance
+    const specs = [
+      { peakGain: 0.042, pan: -0.14, layers: [['sine', 0.56], ['triangle', 0.44]] }, // Voice 0: Mote 1 (Root)
+      { peakGain: 0.032, pan:  0.22, layers: [['triangle', 1.0]] },                  // Voice 1: Mote 2 (3rd/4th)
+      { peakGain: 0.028, pan: -0.26, layers: [['triangle', 1.0]] },                  // Voice 2: Mote 3 (5th)
+      { peakGain: 0.024, pan:  0.28, layers: [['triangle', 0.72], ['sine', 0.28]] }, // Voice 3: Required Gate/Mirror (7th/9th)
+      { peakGain: 0.024, pan:  0.00, layers: [['sine', 0.65], ['triangle', 0.35]] }, // Voice 4: Beacon Focus (Pure Octave)
+    ];
+
+    const freqs = this._getFocusVoiceFreqs(this.scaleKey);
+    specs.forEach((spec, idx) => {
+      const voiceGain = ctx.createGain();
+      voiceGain.gain.value = 0;
+
+      if (ctx.createStereoPanner) {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = spec.pan;
+        voiceGain.connect(panner);
+        panner.connect(filter);
+      } else {
+        voiceGain.connect(filter);
+      }
+
+      const oscs = [];
+      for (const [waveType, mix] of spec.layers) {
+        const osc = ctx.createOscillator();
+        osc.type = waveType;
+        osc.frequency.value = freqs[idx];
+        if (osc.detune) osc.detune.value = 0; // strictly zero detune
+        if (spec.layers.length > 1) {
+          const layerGain = ctx.createGain();
+          layerGain.gain.value = mix;
+          osc.connect(layerGain);
+          layerGain.connect(voiceGain);
+        } else {
+          osc.connect(voiceGain);
+        }
+        osc.start();
+        oscs.push(osc);
+      }
+
+      this._focusVoices.push({
+        oscs,
+        gain: voiceGain,
+        peakGain: spec.peakGain,
+        pan: spec.pan,
+        lastTarget: 0,
+      });
+    });
+  }
+
+  /** Smoothly fade all Harmonic Focus chord voices to silence without clicks */
+  silenceHarmonicFocus() {
+    if (!this.initialized || !this.ctx || !this._focusMasterGain) return;
+    const now = this.ctx.currentTime;
+    if (this._lastFocusMasterTarget !== 0) {
+      this._focusMasterGain.gain.setTargetAtTime(0, now, FOCUS_SMOOTH_TAU);
+      this._lastFocusMasterTarget = 0;
+    }
+    for (let i = 0; i < this._focusVoices.length; i++) {
+      const v = this._focusVoices[i];
+      if (v.lastTarget !== 0) {
+        v.gain.gain.setTargetAtTime(0, now, FOCUS_SMOOTH_TAU);
+        v.lastTarget = 0;
+      }
+    }
+    if (this._focusFilter && this._lastFocusCutoffTarget !== FOCUS_FILTER_MIN_HZ) {
+      this._focusFilter.frequency.setTargetAtTime(FOCUS_FILTER_MIN_HZ, now, FOCUS_SMOOTH_TAU);
+      this._lastFocusCutoffTarget = FOCUS_FILTER_MIN_HZ;
+    }
+  }
+
+  setHarmonicFocusEnabled(enabled) {
+    this.harmonicFocusEnabled = Boolean(enabled);
+    if (!this.harmonicFocusEnabled) {
+      this.silenceHarmonicFocus();
+    }
+  }
+
+  /**
+   * Update continuous Harmonic Focus additive chord voices & low-pass filter bloom per frame.
+   * All transitions use `setTargetAtTime(..., now, 0.075)` so rapid sculpting feels like bowed glass.
+   */
+  updateHarmonicFocus(focusState, sculptActivity = 0) {
+    if (!this.initialized || !this.ctx || !this._focusMasterGain || this._focusVoices.length < 5) {
+      return;
+    }
+    const act = (this.muted || !this.harmonicFocusEnabled || !focusState)
+      ? 0
+      : Math.max(0, Math.min(1, sculptActivity));
+
+    if (act <= 0.0005) {
+      this.silenceHarmonicFocus();
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+
+    // Zero-GC extraction of top-3 mote proximities (m0 >= m1 >= m2) so chord always builds from Root upward
+    let m0 = 0;
+    let m1 = 0;
+    let m2 = 0;
+    const motes = focusState.moteProximities;
+    if (Array.isArray(motes) && motes.length > 0) {
+      for (let i = 0; i < motes.length; i++) {
+        const lv = Math.max(0, Math.min(1, motes[i].level || 0));
+        if (lv >= m0) { m2 = m1; m1 = m0; m0 = lv; }
+        else if (lv >= m1) { m2 = m1; m1 = lv; }
+        else if (lv > m2) { m2 = lv; }
+      }
+    } else if (Array.isArray(focusState.moteLevels)) {
+      for (let i = 0; i < focusState.moteLevels.length; i++) {
+        const lv = Math.max(0, Math.min(1, focusState.moteLevels[i] || 0));
+        if (lv >= m0) { m2 = m1; m1 = m0; m0 = lv; }
+        else if (lv >= m1) { m2 = m1; m1 = lv; }
+        else if (lv > m2) { m2 = lv; }
+      }
+    }
+
+    let mechLevel = 0;
+    const mechs = focusState.mechanicProximities;
+    if (Array.isArray(mechs) && mechs.length > 0) {
+      let sum = 0;
+      let best = 0;
+      for (let i = 0; i < mechs.length; i++) {
+        const lv = Math.max(0, Math.min(1, mechs[i].level || 0));
+        sum += lv;
+        if (lv > best) best = lv;
+      }
+      mechLevel = mechs.length === 1 ? best : (0.5 * best + 0.5 * (sum / mechs.length));
+    }
+
+    const beaconLevel = Math.max(0, Math.min(1, focusState.beaconFocus || 0));
+
+    if (Math.abs(act - this._lastFocusMasterTarget) > 0.0008) {
+      this._focusMasterGain.gain.setTargetAtTime(act, now, FOCUS_SMOOTH_TAU);
+      this._lastFocusMasterTarget = act;
+    }
+
+    const scratch = this._focusLevelsScratch || (this._focusLevelsScratch = new Float32Array(5));
+    scratch[0] = m0;
+    scratch[1] = m1;
+    scratch[2] = m2;
+    scratch[3] = mechLevel;
+    scratch[4] = beaconLevel;
+    for (let i = 0; i < 5; i++) {
+      const v = this._focusVoices[i];
+      const target = scratch[i] * v.peakGain;
+      if (Math.abs(target - v.lastTarget) > 0.0003 || (target === 0 && v.lastTarget !== 0)) {
+        v.gain.gain.setTargetAtTime(target, now, FOCUS_SMOOTH_TAU);
+        v.lastTarget = target;
+      }
+    }
+
+    const cutoff = FOCUS_FILTER_MIN_HZ + beaconLevel * (FOCUS_FILTER_MAX_HZ - FOCUS_FILTER_MIN_HZ);
+    if (Math.abs(cutoff - this._lastFocusCutoffTarget) > 1.5) {
+      this._focusFilter.frequency.setTargetAtTime(cutoff, now, FOCUS_SMOOTH_TAU);
+      this._lastFocusCutoffTarget = cutoff;
+    }
+  }
+
+  /**
+   * Delicate crystalline wind-chime crossing pluck when a mote or required gate/mirror
+   * transitions from unaligned -> aligned while sculpting (never fired on beacons!).
+   * Enforces >= 85 ms per-target cooldown & >= 55 ms global cooldown for harp-like cascades.
+   */
+  playHarmonicLockBloom(slotIndex = 0, pan = 0, targetId = null) {
+    if (!this.initialized || this.muted || !this.harmonicFocusEnabled || !this.ctx) return false;
+    const now = this.ctx.currentTime;
+    if (now - this._lastFocusBloomTime < FOCUS_GLOBAL_COOLDOWN_SEC) return false;
+    if (targetId != null) {
+      const prevTargetTime = this._focusTargetBloomTimes.get(targetId);
+      if (prevTargetTime !== undefined && (now - prevTargetTime) < FOCUS_TARGET_COOLDOWN_SEC) {
+        return false;
+      }
+      this._focusTargetBloomTimes.set(targetId, now);
+    }
+    this._lastFocusBloomTime = now;
+
+    const focusFreqs = this._getFocusVoiceFreqs(this.scaleKey);
+    const clampedSlot = Math.max(0, Math.min(focusFreqs.length - 1, Math.round(slotIndex)));
+    const freq = focusFreqs[clampedSlot];
+    const t0 = this._quantizedTime(0.045);
+    this._playBell(freq, 1.15, 0.045, pan, 2.0, 14, true, t0, true);
+    return true;
+  }
+
   /**
    * Drift-free 108 BPM Web Audio lookahead scheduler:
    * A 25 ms JS timer schedules sub-pulses & stardust arpeggio notes 100 ms ahead on ctx.currentTime.
@@ -394,6 +651,7 @@ export class CelestiaAudio {
   /** Cancel any pending or ringing victory, warp, or fail chord voices cleanly */
   cancelScheduledEvents() {
     this._sequenceToken += 1;
+    this.silenceHarmonicFocus();
     for (const handle of this._scheduledTimers) {
       clearTimeout(handle);
     }
@@ -511,6 +769,15 @@ export class CelestiaAudio {
       if (freqs[idx]) {
         osc.frequency.cancelScheduledValues(now);
         osc.frequency.setTargetAtTime(freqs[idx], now, 0.75);
+      }
+    });
+    const focusFreqs = this._getFocusVoiceFreqs(scaleKey);
+    this._focusVoices.forEach((voice, idx) => {
+      const f = focusFreqs[idx];
+      if (!f) return;
+      for (const osc of voice.oscs) {
+        osc.frequency.cancelScheduledValues(now);
+        osc.frequency.setTargetAtTime(f, now, 0.22);
       }
     });
   }

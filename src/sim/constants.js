@@ -39,6 +39,27 @@ export const PHYSICS = {
   NEAR_MISS_MAX_DIST: 180,
 };
 
+/** Trajectory preview & Stargazer horizon constants shared by OverlayRenderer & Harmonic Focus */
+export const PREVIEW = {
+  FULL_UNTIL: 0.5,
+  TAIL_ALPHA: 0.22,
+  CHUNK: 12,
+  STARGAZER_LEN: 600,
+  STARGAZER_FADE: 150,
+};
+
+/** Continuous Harmonic Focus distance curves (world units, strictly anti-spoiler) */
+export const HARMONIC_FOCUS = {
+  MOTE_ALIGNED_DIST: 22,
+  MOTE_OUTER_DIST: 95,
+  MECHANIC_ALIGNED_DIST: 20,
+  MECHANIC_OUTER_DIST: 90,
+  BEACON_MIN_PLATEAU_DIST: 36,
+  BEACON_RADIUS_PAD: 10,
+  BEACON_OUTER_DIST: 165,
+  ALIGNED_THRESHOLD: 0.85,
+};
+
 export const BODY_TYPES = {
   STAR: 'star',
   BLACK_HOLE: 'blackhole',

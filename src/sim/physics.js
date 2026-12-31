@@ -12,7 +12,7 @@
  *  - Live Flow Resonance combo tracking & Constellation Memory links
  */
 
-import { PHYSICS, BODY_TYPES, YOSHIDA } from './constants.js';
+import { PHYSICS, BODY_TYPES, YOSHIDA, PREVIEW, HARMONIC_FOCUS } from './constants.js';
 
 let _nextProbeId = 1;
 
@@ -1181,5 +1181,291 @@ export function computeCircularOrbitVelocity(bodies, x, y, clockwise = false, nB
     vx: best.vx + (-dy / r) * v * dir,
     vy: best.vy + (dx / r) * v * dir,
     host: best,
+  };
+}
+
+/**
+ * Resolve one predicted path into drawable/analyzable samples `{ x, y, age, dist }` (or `{ break: true }`).
+ * Shared between `OverlayRenderer` and `analyzeHarmonicFocus` so visual & audio horizons match identically.
+ */
+export function resolvePreviewSamples(prediction, idx) {
+  const out = [];
+  if (!prediction || !prediction.paths || !prediction.paths[idx]) return out;
+  let dist = 0;
+  let prev = null;
+  const push = (x, y, age, jump = false) => {
+    if (jump) out.push({ break: true });
+    else if (prev) dist += Math.hypot(x - prev.x, y - prev.y);
+    prev = { x, y, age, dist };
+    out.push(prev);
+  };
+  const track = prediction.track;
+  if (idx === 0 && track && track.length > 1) {
+    for (let i = 0; i < track.length; i++) {
+      const { x, y } = track[i];
+      // Only a portal can move the probe further than this in 1/120 s
+      const jump = prev !== null && Math.hypot(x - prev.x, y - prev.y) > 34;
+      push(x, y, (i + 1) * PHYSICS.DT, jump);
+    }
+    return out;
+  }
+  let jump = false;
+  for (const pt of (prediction.paths[idx].points || [])) {
+    if (pt.break) jump = true;
+    else {
+      push(pt.x, pt.y, pt.age ?? 0, jump);
+      jump = false;
+    }
+  }
+  return out;
+}
+
+/**
+ * Stargazer short-preview cutoff: ends at `PREVIEW.STARGAZER_LEN` (600 u)
+ * or at the first prism split, wormhole transit, or phase mirror reflection.
+ */
+export function computeStargazerCut(samples, events = []) {
+  let lastBeforeBreak = null;
+  const stops = events.filter(ev => ev.type === 'split' || ev.type === 'mirror' || ev.type === 'wormhole');
+  for (const pt of samples) {
+    if (pt.break) return lastBeforeBreak || { dist: PREVIEW.STARGAZER_LEN, age: Infinity };
+    const hitEv = stops.find(
+      ev => Math.abs((ev.step + 1) * PHYSICS.DT - pt.age) < PHYSICS.DT * 2.6 &&
+        Math.hypot(ev.x - pt.x, ev.y - pt.y) < 40
+    );
+    if (hitEv) {
+      if (hitEv.type === 'wormhole' && lastBeforeBreak) {
+        return { dist: Math.min(lastBeforeBreak.dist, PREVIEW.STARGAZER_LEN), age: lastBeforeBreak.age };
+      }
+      return { dist: Math.min(pt.dist, PREVIEW.STARGAZER_LEN), age: pt.age };
+    }
+    if (pt.dist >= PREVIEW.STARGAZER_LEN) {
+      return { dist: PREVIEW.STARGAZER_LEN, age: pt.age };
+    }
+    lastBeforeBreak = { dist: pt.dist, age: pt.age };
+  }
+  return { dist: PREVIEW.STARGAZER_LEN, age: Infinity };
+}
+
+/** Smooth C1 Hermite proximity curve: 1.0 at <= innerDist, 0.0 at >= outerDist */
+function smoothProximityCurve(dist, innerDist, outerDist) {
+  if (!Number.isFinite(dist) || dist >= outerDist) return 0;
+  if (dist <= innerDist) return 1;
+  const t = (outerDist - dist) / (outerDist - innerDist);
+  return t * t * (3 - 2 * t);
+}
+
+/** Squared Euclidean distance from point P to segment A->B */
+function pointToSegmentDistSq(px, py, ax, ay, bx, by) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const len2 = vx * vx + vy * vy;
+  if (len2 <= 1e-12) {
+    const dx = px - ax;
+    const dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+  let t = ((px - ax) * vx + (py - ay) * vy) / len2;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const dx = px - (ax + vx * t);
+  const dy = py - (ay + vy * t);
+  return dx * dx + dy * dy;
+}
+
+/** Minimum Euclidean distance between two line segments A->B and C->D */
+function segmentToSegmentDist(ax, ay, bx, by, cx, cy, dx, dy) {
+  if (segmentIntersectionT(ax, ay, bx, by, cx, cy, dx, dy) >= 0) return 0;
+  const d1 = pointToSegmentDistSq(ax, ay, cx, cy, dx, dy);
+  const d2 = pointToSegmentDistSq(bx, by, cx, cy, dx, dy);
+  const d3 = pointToSegmentDistSq(cx, cy, ax, ay, bx, by);
+  const d4 = pointToSegmentDistSq(dx, dy, ax, ay, bx, by);
+  return Math.sqrt(Math.min(d1, d2, d3, d4));
+}
+
+/**
+ * Pure, zero-DOM continuous Harmonic Focus analyzer for additive chord sculpting.
+ *
+ * Strictly anti-spoiler: NEVER reads `prediction.willWin` (or `winStep` / `hitBeacons`).
+ * Measures continuous geometric proximity of the predicted trajectory to Stardust Motes,
+ * Required Harmonic Gates, Required Phase Mirrors, and Solstice Beacons (with a gentle
+ * plateau outside the exact beacon capture radius), and strictly enforces Stargazer cutoffs.
+ */
+export function analyzeHarmonicFocus(world, prediction, options = {}) {
+  const empty = {
+    moteProximities: [],
+    moteLevels: [],
+    alignedMotes: 0,
+    mechanicProximities: [],
+    mechanicLevels: [],
+    alignedMechanics: 0,
+    beaconProximities: [],
+    beaconFocus: 0,
+    chordStrength: 0,
+    alignedIds: [],
+  };
+  if (!world || !prediction || !Array.isArray(prediction.paths) || prediction.paths.length === 0) {
+    return empty;
+  }
+
+  const stargazer = Boolean(options?.stargazer);
+  const leads = Math.max(1, world.emitters?.length || 1);
+  const pathCount = stargazer
+    ? Math.min(leads, prediction.paths.length)
+    : prediction.paths.length;
+
+  // Flat array of evaluated segments [ax, ay, bx, by, ...]
+  const segs = [];
+  const events = Array.isArray(prediction.events) ? prediction.events : [];
+
+  for (let idx = 0; idx < pathCount; idx++) {
+    const pts = resolvePreviewSamples(prediction, idx);
+    if (pts.length < 2) continue;
+    const cut = stargazer ? computeStargazerCut(pts, events) : null;
+
+    let prev = null;
+    for (let i = 0; i < pts.length; i++) {
+      const cur = pts[i];
+      if (cur.break) {
+        if (stargazer) break;
+        prev = null;
+        continue;
+      }
+      if (prev) {
+        if (cut && prev.dist >= cut.dist) break;
+        if (cut && cur.dist > cut.dist) {
+          const span = Math.max(1e-9, cur.dist - prev.dist);
+          const t = Math.max(0, Math.min(1, (cut.dist - prev.dist) / span));
+          segs.push(prev.x, prev.y, prev.x + (cur.x - prev.x) * t, prev.y + (cur.y - prev.y) * t);
+          break;
+        }
+        segs.push(prev.x, prev.y, cur.x, cur.y);
+        if (cut && cur.dist >= cut.dist) break;
+      }
+      prev = cur;
+    }
+  }
+
+  if (segs.length === 0) return empty;
+
+  const minPointDist = (px, py) => {
+    let bestSq = Infinity;
+    for (let i = 0; i < segs.length; i += 4) {
+      const dSq = pointToSegmentDistSq(px, py, segs[i], segs[i + 1], segs[i + 2], segs[i + 3]);
+      if (dSq < bestSq) bestSq = dSq;
+      if (bestSq <= 1e-6) return 0;
+    }
+    return Math.sqrt(bestSq);
+  };
+
+  const minSegDist = (cx, cy, dx, dy) => {
+    let best = Infinity;
+    for (let i = 0; i < segs.length; i += 4) {
+      const d = segmentToSegmentDist(segs[i], segs[i + 1], segs[i + 2], segs[i + 3], cx, cy, dx, dy);
+      if (d < best) best = d;
+      if (best <= 1e-6) return 0;
+    }
+    return best;
+  };
+
+  const alignedIds = [];
+
+  // 1. Stardust Motes (1.0 at <= 22 u, smooth down to 0 at >= 95 u)
+  const moteProximities = [];
+  const moteLevels = [];
+  let alignedMotes = 0;
+  for (const m of (world.motes || [])) {
+    const d = minPointDist(m.x, m.y);
+    const level = smoothProximityCurve(d, HARMONIC_FOCUS.MOTE_ALIGNED_DIST, HARMONIC_FOCUS.MOTE_OUTER_DIST);
+    const aligned = level >= HARMONIC_FOCUS.ALIGNED_THRESHOLD;
+    if (aligned) {
+      alignedMotes += 1;
+      alignedIds.push(m.id);
+    }
+    moteLevels.push(level);
+    moteProximities.push({ id: m.id, level, aligned, x: m.x, y: m.y, minDist: d });
+  }
+
+  // 2. Required Harmonic Gates & Required Phase Mirrors (1.0 at <= 20 u, smooth down to 0 at >= 90 u)
+  const mechanicProximities = [];
+  const mechanicLevels = [];
+  let alignedMechanics = 0;
+
+  for (const g of (world.gates || [])) {
+    if (!g.required) continue;
+    const perpX = -Math.sin(g.angle) * g.halfWidth;
+    const perpY = Math.cos(g.angle) * g.halfWidth;
+    const d = minSegDist(g.x - perpX, g.y - perpY, g.x + perpX, g.y + perpY);
+    const level = smoothProximityCurve(d, HARMONIC_FOCUS.MECHANIC_ALIGNED_DIST, HARMONIC_FOCUS.MECHANIC_OUTER_DIST);
+    const aligned = level >= HARMONIC_FOCUS.ALIGNED_THRESHOLD;
+    if (aligned) {
+      alignedMechanics += 1;
+      alignedIds.push(g.id);
+    }
+    mechanicLevels.push(level);
+    mechanicProximities.push({ id: g.id, kind: 'gate', level, aligned, x: g.x, y: g.y, minDist: d });
+  }
+
+  for (const m of (world.mirrors || [])) {
+    if (!m.required) continue;
+    const perpX = -Math.sin(m.angle) * m.halfWidth;
+    const perpY = Math.cos(m.angle) * m.halfWidth;
+    const d = minSegDist(m.x - perpX, m.y - perpY, m.x + perpX, m.y + perpY);
+    const level = smoothProximityCurve(d, HARMONIC_FOCUS.MECHANIC_ALIGNED_DIST, HARMONIC_FOCUS.MECHANIC_OUTER_DIST);
+    const aligned = level >= HARMONIC_FOCUS.ALIGNED_THRESHOLD;
+    if (aligned) {
+      alignedMechanics += 1;
+      alignedIds.push(m.id);
+    }
+    mechanicLevels.push(level);
+    mechanicProximities.push({ id: m.id, kind: 'mirror', level, aligned, x: m.x, y: m.y, minDist: d });
+  }
+
+  // 3. Beacons (anti-spoiler plateau outside capture radius: 36 u min, >= radius + 10, smooth from 165 u)
+  const beaconProximities = [];
+  let beaconSum = 0;
+  const beacons = world.beacons || [];
+  for (const bc of beacons) {
+    const d = minPointDist(bc.x, bc.y);
+    const plateauDist = Math.max(
+      HARMONIC_FOCUS.BEACON_MIN_PLATEAU_DIST,
+      (bc.radius || 26) + HARMONIC_FOCUS.BEACON_RADIUS_PAD
+    );
+    const level = smoothProximityCurve(d, plateauDist, HARMONIC_FOCUS.BEACON_OUTER_DIST);
+    beaconSum += level;
+    beaconProximities.push({ id: bc.id, level, x: bc.x, y: bc.y, minDist: d, plateauDist });
+  }
+  const beaconFocus = beacons.length > 0 ? beaconSum / beacons.length : 0;
+
+  // 4. Overall smooth blended chord resonance (0..1)
+  let weightSum = 0;
+  let scoreSum = 0;
+  if (moteLevels.length > 0) {
+    const moteAvg = moteLevels.reduce((a, b) => a + b, 0) / moteLevels.length;
+    scoreSum += moteAvg * 0.45;
+    weightSum += 0.45;
+  }
+  if (mechanicLevels.length > 0) {
+    const mechAvg = mechanicLevels.reduce((a, b) => a + b, 0) / mechanicLevels.length;
+    scoreSum += mechAvg * 0.25;
+    weightSum += 0.25;
+  }
+  if (beacons.length > 0) {
+    scoreSum += beaconFocus * 0.35;
+    weightSum += 0.35;
+  }
+  const chordStrength = weightSum > 0 ? Math.max(0, Math.min(1, scoreSum / weightSum)) : 0;
+
+  return {
+    moteProximities,
+    moteLevels,
+    alignedMotes,
+    mechanicProximities,
+    mechanicLevels,
+    alignedMechanics,
+    beaconProximities,
+    beaconFocus,
+    chordStrength,
+    alignedIds,
   };
 }
